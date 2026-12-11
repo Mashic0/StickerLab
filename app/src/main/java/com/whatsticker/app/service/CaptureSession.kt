@@ -10,5 +10,9 @@ enum class CaptureType {
 data class CaptureSession(
     val type: CaptureType,
     /** Final crop rectangle in captured-image pixel coordinates only (already converted and clamped). */
-    val area: Rect
+    val area: Rect,
+    /** In-memory snapshot: real screen size when the area was confirmed. Not persisted. */
+    val screenSizeAtStart: IntSize = IntSize(0, 0),
+    /** In-memory snapshot: MediaProjection image size when the area was confirmed. Not persisted. */
+    val captureImageSizeAtStart: IntSize = IntSize(0, 0)
 )

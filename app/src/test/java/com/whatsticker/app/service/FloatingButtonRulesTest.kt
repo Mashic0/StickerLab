@@ -164,4 +164,125 @@ class FloatingButtonRulesTest {
         assertFalse(canShowDiscardZone(FloatingButtonState.GifRecording))
         assertFalse(canShowDiscardZone(FloatingButtonState.GifFinishing))
     }
+
+    @Test
+    fun savingStatePresentationUsesExactLabelAndDisablesCapture() {
+        val presentation = resolveFloatingButtonPresentation(FloatingButtonState.GifFinishing)
+
+        assertEquals("Guardando…", presentation.visibleText)
+        assertFalse(presentation.showCameraIcon)
+        assertFalse(presentation.canInitiateCapture)
+        assertFalse(presentation.canStopRecording)
+        assertTrue(presentation.allowDrag)
+        assertFalse(presentation.allowDiscardZone)
+    }
+
+    @Test
+    fun availableAndRecordingPresentationsPreserveCurrentTapBehavior() {
+        val available = resolveFloatingButtonPresentation(FloatingButtonState.Available)
+        val recording = resolveFloatingButtonPresentation(FloatingButtonState.GifRecording)
+
+        assertEquals(null, available.visibleText)
+        assertTrue(available.showCameraIcon)
+        assertTrue(available.canInitiateCapture)
+        assertEquals(null, recording.visibleText)
+        assertTrue(recording.showCameraIcon)
+        assertTrue(recording.canStopRecording)
+        assertFalse(recording.allowDiscardZone)
+    }
+
+    @Test
+    fun stateTransitionsOnlyAllowRecordingToEnterSaving() {
+        assertTrue(canTransitionFloatingButtonState(
+            FloatingButtonState.GifRecording,
+            FloatingButtonState.GifFinishing
+        ))
+        assertFalse(canTransitionFloatingButtonState(
+            FloatingButtonState.Available,
+            FloatingButtonState.GifFinishing
+        ))
+        assertFalse(canTransitionFloatingButtonState(
+            FloatingButtonState.GifFinishing,
+            FloatingButtonState.GifRecording
+        ))
+        assertTrue(canTransitionFloatingButtonState(
+            FloatingButtonState.GifFinishing,
+            FloatingButtonState.Available
+        ))
+        assertTrue(canTransitionFloatingButtonState(
+            FloatingButtonState.GifFinishing,
+            FloatingButtonState.Removed
+        ))
+    }
+
+    @Test
+    fun savingTapIsIgnoredAvailableTapClicksAndRecordingTapClicksToStop() {
+        val tap = FloatingButtonTouchEvent.Release(0f, 0f)
+
+        assertEquals(
+            FloatingButtonGestureAction.IgnoreCapture,
+            resolveFloatingButtonGesture(
+                FloatingButtonState.GifFinishing,
+                FloatingButtonTouchEvent.Press
+            )
+        )
+        assertEquals(
+            FloatingButtonGestureAction.IgnoreCapture,
+            resolveFloatingButtonGesture(FloatingButtonState.GifFinishing, tap)
+        )
+        assertEquals(
+            FloatingButtonGestureAction.Click,
+            resolveFloatingButtonGesture(FloatingButtonState.Available, tap)
+        )
+        assertEquals(
+            FloatingButtonGestureAction.Click,
+            resolveFloatingButtonGesture(FloatingButtonState.GifRecording, tap)
+        )
+        assertTrue(
+            resolveFloatingButtonPresentation(FloatingButtonState.GifRecording).canStopRecording
+        )
+    }
+
+    @Test
+    fun savingUsesRealTenPixelThresholdForDrag() {
+        assertEquals(
+            FloatingButtonGestureAction.NoOp,
+            resolveFloatingButtonGesture(
+                FloatingButtonState.GifFinishing,
+                FloatingButtonTouchEvent.Move(9f, 0f)
+            )
+        )
+        assertEquals(
+            FloatingButtonGestureAction.Drag,
+            resolveFloatingButtonGesture(
+                FloatingButtonState.GifFinishing,
+                FloatingButtonTouchEvent.Move(11f, 0f)
+            )
+        )
+        assertEquals(
+            FloatingButtonGestureAction.IgnoreCapture,
+            resolveFloatingButtonGesture(
+                FloatingButtonState.GifFinishing,
+                FloatingButtonTouchEvent.Release(10f, 0f)
+            )
+        )
+        assertEquals(10, FLOATING_BUTTON_DRAG_THRESHOLD_PX)
+    }
+
+    @Test
+    fun savingModeOffCancelsProcessingAndRemovesButton() {
+        val decision = resolveFloatingButtonModeOff(FloatingButtonState.GifFinishing)
+
+        assertTrue(decision.cancelSaving)
+        assertTrue(decision.removeTemporaryFiles)
+        assertEquals(FloatingButtonState.Removed, decision.resultingState)
+        assertEquals("Captura cancelada", decision.userMessage)
+    }
+
+    @Test
+    fun floatingButtonLayerPrecedesRecordingIndicator() {
+        assertTrue(
+            FLOATING_BUTTON_LAYER_PRIORITY > GIF_RECORDING_INDICATOR_LAYER_PRIORITY
+        )
+    }
 }

@@ -13,15 +13,25 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.*
@@ -135,6 +145,16 @@ class MainActivity : ComponentActivity() {
             ) {
                 val showBottomBar = currentRoute in listOf(Screen.Captures.route, Screen.Packs.route)
 
+                // The status bar always sits over colorScheme.surface (root TopAppBar or status bar strip),
+                // so its icons must follow the app theme instead of the system dark mode
+                val view = LocalView.current
+                val isSurfaceDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                if (!view.isInEditMode) {
+                    SideEffect {
+                        WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !isSurfaceDark
+                    }
+                }
+
                 Scaffold(
                     topBar = {
                         if (showBottomBar) {
@@ -157,6 +177,15 @@ class MainActivity : ComponentActivity() {
                                 colors = TopAppBarDefaults.topAppBarColors(
                                     containerColor = MaterialTheme.colorScheme.surface
                                 )
+                            )
+                        } else {
+                            // The screen's own TopAppBar starts below the status bar because the NavHost
+                            // consumes the insets, so the status bar strip is painted here with the same color
+                            Spacer(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .windowInsetsTopHeight(WindowInsets.statusBars)
+                                    .background(MaterialTheme.colorScheme.surface)
                             )
                         }
                     },
@@ -193,7 +222,7 @@ class MainActivity : ComponentActivity() {
                     NavHost(
                         navController = navController,
                         startDestination = Screen.Captures.route,
-                        modifier = Modifier.padding(innerPadding)
+                        modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
                     ) {
                         composable(Screen.Captures.route) {
                             CapturesScreen(

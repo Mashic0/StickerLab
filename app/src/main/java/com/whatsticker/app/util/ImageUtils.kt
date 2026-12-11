@@ -117,10 +117,19 @@ object ImageUtils {
     fun saveStickerToFile(context: Context, stickerBytes: ByteArray, filenamePrefix: String = "sticker"): File {
         val dir = getStickersDir(context)
         val file = File(dir, "${filenamePrefix}_${System.currentTimeMillis()}.webp")
-        FileOutputStream(file).use { out ->
-            out.write(stickerBytes)
+        try {
+            FileOutputStream(file).use { out ->
+                out.write(stickerBytes)
+            }
+            return file
+        } catch (e: Exception) {
+            try {
+                if (file.exists()) file.delete()
+            } catch (_: Exception) {
+                // A cleanup failure must not hide the original write failure.
+            }
+            throw e
         }
-        return file
     }
 
     /**

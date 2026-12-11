@@ -61,6 +61,13 @@ class CaptureRequestActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A recreated instance (e.g. rotation) must remember that the result was already delivered,
+        // otherwise it ignores the close broadcast and stays alive, blocking the next authorization.
+        if (savedInstanceState != null) {
+            deliveryStarted = savedInstanceState.getBoolean(STATE_DELIVERY_STARTED, false)
+            resultStored = savedInstanceState.getBoolean(STATE_RESULT_STORED, false)
+            confirmationReceived = savedInstanceState.getBoolean(STATE_CONFIRMATION_RECEIVED, false)
+        }
         if (hasPendingResult) {
             // Re-launched after consent: no handshake, just deliver on resume.
             resultStored = true
@@ -91,6 +98,13 @@ class CaptureRequestActivity : ComponentActivity() {
             action = FloatingCaptureService.ACTION_PREPARE_PROJECTION
             putExtra(FloatingCaptureService.EXTRA_RESULT_RECEIVER, receiver)
         })
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_DELIVERY_STARTED, deliveryStarted)
+        outState.putBoolean(STATE_RESULT_STORED, resultStored)
+        outState.putBoolean(STATE_CONFIRMATION_RECEIVED, confirmationReceived)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -188,6 +202,10 @@ class CaptureRequestActivity : ComponentActivity() {
     }
 
     private companion object {
+        const val STATE_DELIVERY_STARTED = "delivery_started"
+        const val STATE_RESULT_STORED = "result_stored"
+        const val STATE_CONFIRMATION_RECEIVED = "confirmation_received"
+
         // Same process as the service; holds the consent between the two activity instances.
         @Volatile var hasPendingResult = false
         var pendingResultCode = Activity.RESULT_CANCELED

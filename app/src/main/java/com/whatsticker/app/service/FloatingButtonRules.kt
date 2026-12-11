@@ -2,6 +2,10 @@ package com.whatsticker.app.service
 
 import kotlin.math.abs
 
+const val FLOATING_BUTTON_DRAG_THRESHOLD_PX = 10
+const val GIF_RECORDING_INDICATOR_LAYER_PRIORITY = 10
+const val FLOATING_BUTTON_LAYER_PRIORITY = 20
+
 data class Point(val x: Int, val y: Int)
 
 enum class FloatingButtonState {
@@ -10,7 +14,168 @@ enum class FloatingButtonState {
     SelectingArea,
     StaticCapture,
     GifRecording,
-    GifFinishing
+    GifFinishing,
+    Removed
+}
+
+data class FloatingButtonPresentation(
+    val visibleText: String?,
+    val showCameraIcon: Boolean,
+    val canInitiateCapture: Boolean,
+    val canStopRecording: Boolean,
+    val allowDrag: Boolean,
+    val allowDiscardZone: Boolean
+)
+
+sealed interface FloatingButtonTouchEvent {
+    data object Press : FloatingButtonTouchEvent
+    data class Move(val deltaXPx: Float, val deltaYPx: Float) : FloatingButtonTouchEvent
+    data class Release(val deltaXPx: Float, val deltaYPx: Float) : FloatingButtonTouchEvent
+}
+
+enum class FloatingButtonGestureAction {
+    IgnoreCapture,
+    Drag,
+    NoOp,
+    Click
+}
+
+data class FloatingButtonModeOffDecision(
+    val cancelSaving: Boolean,
+    val removeTemporaryFiles: Boolean,
+    val resultingState: FloatingButtonState,
+    val userMessage: String?
+)
+
+fun resolveFloatingButtonPresentation(state: FloatingButtonState): FloatingButtonPresentation =
+    when (state) {
+        FloatingButtonState.GifFinishing -> FloatingButtonPresentation(
+            visibleText = "Guardando…",
+            showCameraIcon = false,
+            canInitiateCapture = false,
+            canStopRecording = false,
+            allowDrag = true,
+            allowDiscardZone = false
+        )
+        FloatingButtonState.GifRecording -> FloatingButtonPresentation(
+            visibleText = null,
+            showCameraIcon = true,
+            canInitiateCapture = false,
+            canStopRecording = true,
+            allowDrag = true,
+            allowDiscardZone = false
+        )
+        FloatingButtonState.Available -> FloatingButtonPresentation(
+            visibleText = null,
+            showCameraIcon = true,
+            canInitiateCapture = true,
+            canStopRecording = false,
+            allowDrag = true,
+            allowDiscardZone = true
+        )
+        FloatingButtonState.AwaitingPermission,
+        FloatingButtonState.SelectingArea,
+        FloatingButtonState.StaticCapture,
+        FloatingButtonState.Removed -> FloatingButtonPresentation(
+            visibleText = null,
+            showCameraIcon = state != FloatingButtonState.Removed,
+            canInitiateCapture = false,
+            canStopRecording = false,
+            allowDrag = false,
+            allowDiscardZone = false
+        )
+    }
+
+fun canTransitionFloatingButtonState(
+    from: FloatingButtonState,
+    to: FloatingButtonState
+): Boolean = when (from) {
+    FloatingButtonState.Available -> to == FloatingButtonState.AwaitingPermission
+    FloatingButtonState.AwaitingPermission -> to in setOf(
+        FloatingButtonState.SelectingArea,
+        FloatingButtonState.Available,
+        FloatingButtonState.Removed
+    )
+    FloatingButtonState.SelectingArea -> to in setOf(
+        FloatingButtonState.StaticCapture,
+        FloatingButtonState.GifRecording,
+        FloatingButtonState.Available,
+        FloatingButtonState.Removed
+    )
+    FloatingButtonState.StaticCapture -> to in setOf(
+        FloatingButtonState.Available,
+        FloatingButtonState.Removed
+    )
+    FloatingButtonState.GifRecording -> to in setOf(
+        FloatingButtonState.GifFinishing,
+        FloatingButtonState.Available,
+        FloatingButtonState.Removed
+    )
+    FloatingButtonState.GifFinishing -> to in setOf(
+        FloatingButtonState.Available,
+        FloatingButtonState.Removed
+    )
+    FloatingButtonState.Removed -> to == FloatingButtonState.Available
+}
+
+fun resolveFloatingButtonGesture(
+    state: FloatingButtonState,
+    event: FloatingButtonTouchEvent
+): FloatingButtonGestureAction {
+    val presentation = resolveFloatingButtonPresentation(state)
+    val isDrag = when (event) {
+        FloatingButtonTouchEvent.Press -> false
+        is FloatingButtonTouchEvent.Move -> isEffectiveDrag(
+            event.deltaXPx,
+            event.deltaYPx,
+            FLOATING_BUTTON_DRAG_THRESHOLD_PX
+        )
+        is FloatingButtonTouchEvent.Release -> isEffectiveDrag(
+            event.deltaXPx,
+            event.deltaYPx,
+            FLOATING_BUTTON_DRAG_THRESHOLD_PX
+        )
+    }
+    if (isDrag) return if (presentation.allowDrag) FloatingButtonGestureAction.Drag else FloatingButtonGestureAction.NoOp
+    if (event === FloatingButtonTouchEvent.Press) {
+        return if (state == FloatingButtonState.GifFinishing) {
+            FloatingButtonGestureAction.IgnoreCapture
+        } else {
+            FloatingButtonGestureAction.NoOp
+        }
+    }
+    if (event !is FloatingButtonTouchEvent.Release) return FloatingButtonGestureAction.NoOp
+
+    return when (state) {
+        FloatingButtonState.GifFinishing -> FloatingButtonGestureAction.IgnoreCapture
+        FloatingButtonState.Available,
+        FloatingButtonState.GifRecording -> FloatingButtonGestureAction.Click
+        FloatingButtonState.AwaitingPermission,
+        FloatingButtonState.SelectingArea,
+        FloatingButtonState.StaticCapture,
+        FloatingButtonState.Removed -> FloatingButtonGestureAction.NoOp
+    }
+}
+
+fun resolveFloatingButtonModeOff(
+    state: FloatingButtonState,
+    captureModeDisabled: Boolean = true
+): FloatingButtonModeOffDecision {
+    if (!captureModeDisabled) {
+        return FloatingButtonModeOffDecision(
+            cancelSaving = false,
+            removeTemporaryFiles = false,
+            resultingState = state,
+            userMessage = null
+        )
+    }
+    val isFinishing = state == FloatingButtonState.GifFinishing
+    return FloatingButtonModeOffDecision(
+        cancelSaving = isFinishing,
+        removeTemporaryFiles = isFinishing,
+        resultingState = FloatingButtonState.Removed,
+        userMessage = if (isFinishing) "Captura cancelada" else null
+    )
 }
 
 /** True only when movement exceeds [thresholdPx] (strictly) on at least one axis. */
@@ -19,7 +184,15 @@ fun isEffectiveDrag(deltaX: Int, deltaY: Int, thresholdPx: Int): Boolean =
 
 /** Same strict semantics as the Int overload, without truncating sub-pixel movement. */
 fun isEffectiveDrag(deltaX: Float, deltaY: Float, thresholdPx: Int): Boolean =
-    abs(deltaX) > thresholdPx || abs(deltaY) > thresholdPx
+    classifyFloatingButtonGesture(deltaX, deltaY, thresholdPx) == ButtonGesture.Drag
+
+/** Tap unless some axis moved strictly more than [thresholdPx] (exactly the threshold is a Tap). */
+fun classifyFloatingButtonGesture(
+    deltaX: Float,
+    deltaY: Float,
+    thresholdPx: Int = FLOATING_BUTTON_DRAG_THRESHOLD_PX
+): ButtonGesture =
+    if (abs(deltaX) > thresholdPx || abs(deltaY) > thresholdPx) ButtonGesture.Drag else ButtonGesture.Tap
 
 /**
  * Returns the nearest top-left position that keeps the whole button inside [usableBounds].
@@ -45,4 +218,4 @@ fun isPointInDiscardZone(point: Point, discardBounds: IntRect): Boolean =
         point.y >= discardBounds.top && point.y < discardBounds.bottom
 
 fun canShowDiscardZone(state: FloatingButtonState): Boolean =
-    state == FloatingButtonState.Available
+    resolveFloatingButtonPresentation(state).allowDiscardZone

@@ -20,6 +20,20 @@ interface AnimatedWebpWriter {
         quality: Int
     ): ByteArray?
 
+    fun encode(
+        frames: List<Bitmap>,
+        width: Int,
+        height: Int,
+        frameDurationsMs: List<Long>,
+        quality: Int
+    ): ByteArray? = frameDurationsMs.firstOrNull()?.let { firstDuration ->
+        if (frameDurationsMs.all { it == firstDuration }) {
+            encode(frames, width, height, firstDuration, quality)
+        } else {
+            null
+        }
+    }
+
     fun encodeCompressed(
         frames: List<ByteArray>,
         width: Int,
@@ -27,58 +41,203 @@ interface AnimatedWebpWriter {
         frameDurationMs: Long,
         quality: Int
     ): ByteArray?
+
+    fun encodeCompressed(
+        frames: List<ByteArray>,
+        width: Int,
+        height: Int,
+        frameDurationsMs: List<Long>,
+        quality: Int
+    ): ByteArray? = frameDurationsMs.firstOrNull()?.let { firstDuration ->
+        if (frameDurationsMs.all { it == firstDuration }) {
+            encodeCompressed(frames, width, height, firstDuration, quality)
+        } else {
+            null
+        }
+    }
+}
+
+sealed interface OptimizedWebpEncodingResult {
+    data class Success(val bytes: ByteArray, val quality: Int) : OptimizedWebpEncodingResult
+    data object ExceedsLimit : OptimizedWebpEncodingResult
+    data object TimedOut : OptimizedWebpEncodingResult
+    data object Failure : OptimizedWebpEncodingResult
+}
+
+/** Text shown when the quality ladder did not produce bytes; null when it did. */
+fun optimizedEncodingFailureMessage(result: OptimizedWebpEncodingResult): String? = when (result) {
+    is OptimizedWebpEncodingResult.Success -> null
+    OptimizedWebpEncodingResult.ExceedsLimit,
+    OptimizedWebpEncodingResult.Failure -> "No se pudo generar el GIF (máximo 500 KB)"
+    OptimizedWebpEncodingResult.TimedOut -> "Tiempo de procesamiento excedido"
+}
+
+/** Reads the frame size from the headers only, so no Bitmap is allocated for the probe. */
+private fun decodeFrameDimensions(frame: ByteArray): Pair<Int, Int>? {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(frame, 0, frame.size, options)
+    return if (options.outWidth > 0 && options.outHeight > 0) {
+        options.outWidth to options.outHeight
+    } else {
+        null
+    }
 }
 
 class AnimatedWebpEncoder(
     private val maxSizeBytes: Int = MAX_ANIMATED_STICKER_SIZE_BYTES,
-    private val qualitySteps: List<Int> = DEFAULT_QUALITY_STEPS,
-    private val writer: AnimatedWebpWriter
+    private val writer: AnimatedWebpWriter,
+    private val frameDimensions: (ByteArray) -> Pair<Int, Int>? = ::decodeFrameDimensions
 ) {
-    fun encode(frames: List<Bitmap>, frameDurationMs: Long): ByteArray? {
-        if (frames.isEmpty() || frameDurationMs <= 0L) return null
+    fun encode(frames: List<Bitmap>, frameDurationMs: Long): ByteArray? =
+        encode(frames, List(frames.size) { frameDurationMs })
 
-        val width = frames.first().width
-        val height = frames.first().height
-        if (width <= 0 || height <= 0) return null
+    fun encode(frames: List<Bitmap>, frameDurationsMs: List<Long>): ByteArray? {
+        if (!areFrameDurationsValid(frames.size, frameDurationsMs)) return null
 
-        val encodedByQuality = linkedMapOf<Int, ByteArray?>()
-        val picked = AnimatedWebpSizePolicy.pickFirstFittingQuality(
-            qualities = qualitySteps,
-            maxSizeBytes = maxSizeBytes
-        ) { quality ->
-            val encoded = writer.encode(frames, width, height, frameDurationMs, quality)
-            encodedByQuality[quality] = encoded
-            encoded?.size
-        }
-
-        return picked?.let { encodedByQuality[it.quality] }
+        return encodeDecodedOptimized(
+            frames = frames,
+            frameDurationsMs = frameDurationsMs,
+            recycleFrames = false
+        ).let { result -> (result as? OptimizedWebpEncodingResult.Success)?.bytes }
     }
 
-    fun encodeCompressed(frames: List<ByteArray>, frameDurationMs: Long): ByteArray? {
-        if (frames.isEmpty() || frameDurationMs <= 0L) return null
+    fun encodeCompressed(frames: List<ByteArray>, frameDurationMs: Long): ByteArray? =
+        encodeCompressed(frames, List(frames.size) { frameDurationMs })
 
-        val firstBitmap = BitmapFactory.decodeByteArray(frames.first(), 0, frames.first().size) ?: return null
-        val width = firstBitmap.width
-        val height = firstBitmap.height
-        firstBitmap.recycle()
-        if (width <= 0 || height <= 0) return null
-
-        val encodedByQuality = linkedMapOf<Int, ByteArray?>()
-        val picked = AnimatedWebpSizePolicy.pickFirstFittingQuality(
-            qualities = qualitySteps,
-            maxSizeBytes = maxSizeBytes
-        ) { quality ->
-            val encoded = writer.encodeCompressed(frames, width, height, frameDurationMs, quality)
-            encodedByQuality[quality] = encoded
-            encoded?.size
+    fun encodeCompressed(frames: List<ByteArray>, frameDurationsMs: List<Long>): ByteArray? =
+        encodeCompressedOptimized(frames, frameDurationsMs).let { result ->
+            (result as? OptimizedWebpEncodingResult.Success)?.bytes
         }
 
-        return picked?.let { encodedByQuality[it.quality] }
+    fun encodeCompressedOptimized(
+        frames: List<ByteArray>,
+        frameDurationMs: Long,
+        timeBudgetMs: Long = ANIMATED_WEBP_TIME_BUDGET_MS,
+        currentTimeMs: () -> Long = android.os.SystemClock::elapsedRealtime,
+        isCancelled: () -> Boolean = { false }
+    ): OptimizedWebpEncodingResult = encodeCompressedOptimized(
+        frames = frames,
+        frameDurationsMs = List(frames.size) { frameDurationMs },
+        timeBudgetMs = timeBudgetMs,
+        currentTimeMs = currentTimeMs,
+        isCancelled = isCancelled
+    )
+
+    fun encodeCompressedOptimized(
+        frames: List<ByteArray>,
+        frameDurationsMs: List<Long>,
+        timeBudgetMs: Long = ANIMATED_WEBP_TIME_BUDGET_MS,
+        currentTimeMs: () -> Long = android.os.SystemClock::elapsedRealtime,
+        isCancelled: () -> Boolean = { false }
+    ): OptimizedWebpEncodingResult {
+        if (!areFrameDurationsValid(frames.size, frameDurationsMs)) {
+            return OptimizedWebpEncodingResult.Failure
+        }
+
+        return try {
+            // The writer decodes one frame at a time, so the ladder keeps a single Bitmap alive.
+            val dimensions = frameDimensions(frames.first())
+                ?: return OptimizedWebpEncodingResult.Failure
+            val (width, height) = dimensions
+            if (width <= 0 || height <= 0) return OptimizedWebpEncodingResult.Failure
+
+            val encodedByQuality = linkedMapOf<Int, ByteArray?>()
+            val selection = evaluateOptimizedQualityWithBudget(
+                maxSizeBytes = maxSizeBytes,
+                timeBudgetMs = timeBudgetMs,
+                currentTimeMs = currentTimeMs
+            ) { quality ->
+                if (isCancelled()) return@evaluateOptimizedQualityWithBudget null
+                val encoded = writer.encodeCompressed(
+                    frames,
+                    width,
+                    height,
+                    frameDurationsMs,
+                    quality
+                )
+                encodedByQuality[quality] = encoded
+                encoded?.size
+            }
+
+            when (selection) {
+                is QualitySelectionResult.Success -> {
+                    val bytes = encodedByQuality[selection.quality]
+                    if (bytes == null) {
+                        OptimizedWebpEncodingResult.Failure
+                    } else {
+                        OptimizedWebpEncodingResult.Success(bytes, selection.quality)
+                    }
+                }
+                is QualitySelectionResult.ExceedsLimit -> OptimizedWebpEncodingResult.ExceedsLimit
+                QualitySelectionResult.TimedOut -> OptimizedWebpEncodingResult.TimedOut
+                QualitySelectionResult.Failure -> OptimizedWebpEncodingResult.Failure
+            }
+        } catch (_: Throwable) {
+            // An OutOfMemoryError or a codec crash must end in the controlled failure path.
+            OptimizedWebpEncodingResult.Failure
+        }
     }
+
+    private fun encodeDecodedOptimized(
+        frames: List<Bitmap>,
+        frameDurationsMs: List<Long>,
+        recycleFrames: Boolean,
+        timeBudgetMs: Long = ANIMATED_WEBP_TIME_BUDGET_MS,
+        currentTimeMs: () -> Long = android.os.SystemClock::elapsedRealtime,
+        isCancelled: () -> Boolean = { false }
+    ): OptimizedWebpEncodingResult {
+        if (!areFrameDurationsValid(frames.size, frameDurationsMs)) {
+            return OptimizedWebpEncodingResult.Failure
+        }
+        return try {
+            val width = frames.first().width
+            val height = frames.first().height
+            if (width <= 0 || height <= 0 ||
+                frames.any { it.width != width || it.height != height }
+            ) {
+                return OptimizedWebpEncodingResult.Failure
+            }
+
+            val encodedByQuality = linkedMapOf<Int, ByteArray?>()
+            val selection = evaluateOptimizedQualityWithBudget(
+                maxSizeBytes = maxSizeBytes,
+                timeBudgetMs = timeBudgetMs,
+                currentTimeMs = currentTimeMs
+            ) { quality ->
+                if (isCancelled()) return@evaluateOptimizedQualityWithBudget null
+                val encoded = writer.encode(frames, width, height, frameDurationsMs, quality)
+                encodedByQuality[quality] = encoded
+                encoded?.size
+            }
+
+            when (selection) {
+                is QualitySelectionResult.Success -> {
+                    val bytes = encodedByQuality[selection.quality]
+                    if (bytes == null) {
+                        OptimizedWebpEncodingResult.Failure
+                    } else {
+                        OptimizedWebpEncodingResult.Success(bytes, selection.quality)
+                    }
+                }
+                is QualitySelectionResult.ExceedsLimit -> OptimizedWebpEncodingResult.ExceedsLimit
+                QualitySelectionResult.TimedOut -> OptimizedWebpEncodingResult.TimedOut
+                QualitySelectionResult.Failure -> OptimizedWebpEncodingResult.Failure
+            }.also {
+                if (recycleFrames) {
+                    frames.forEach { bitmap -> if (!bitmap.isRecycled) bitmap.recycle() }
+                }
+            }
+        } catch (_: Throwable) {
+            // An OutOfMemoryError or a codec crash must end in the controlled failure path.
+            OptimizedWebpEncodingResult.Failure
+        }
+    }
+
+    private fun areFrameDurationsValid(frameCount: Int, frameDurationsMs: List<Long>): Boolean =
+        frameCount > 0 && frameDurationsMs.size == frameCount && frameDurationsMs.all { it > 0L }
 
     companion object {
         const val MAX_ANIMATED_STICKER_SIZE_BYTES = 500 * 1024
-        val DEFAULT_QUALITY_STEPS = listOf(90, 80, 70, 60, 50, 40, 30)
     }
 }
 
@@ -90,6 +249,14 @@ class AureusAppsAnimatedWebpWriter(
         width: Int,
         height: Int,
         frameDurationMs: Long,
+        quality: Int
+    ): ByteArray? = encode(frames, width, height, List(frames.size) { frameDurationMs }, quality)
+
+    override fun encode(
+        frames: List<Bitmap>,
+        width: Int,
+        height: Int,
+        frameDurationsMs: List<Long>,
         quality: Int
     ): ByteArray? {
         val outputFile = File.createTempFile("animated_sticker_", ".webp", context.cacheDir)
@@ -120,9 +287,9 @@ class AureusAppsAnimatedWebpWriter(
                 )
 
                 var timestampMs = 0L
-                for (frame in frames) {
+                frames.forEachIndexed { index, frame ->
                     encoder.addFrame(timestampMs, frame)
-                    timestampMs += frameDurationMs
+                    timestampMs += frameDurationsMs[index]
                 }
 
                 encoder.assemble(timestampMs, outputUri)
@@ -144,6 +311,20 @@ class AureusAppsAnimatedWebpWriter(
         height: Int,
         frameDurationMs: Long,
         quality: Int
+    ): ByteArray? = encodeCompressed(
+        frames,
+        width,
+        height,
+        List(frames.size) { frameDurationMs },
+        quality
+    )
+
+    override fun encodeCompressed(
+        frames: List<ByteArray>,
+        width: Int,
+        height: Int,
+        frameDurationsMs: List<Long>,
+        quality: Int
     ): ByteArray? {
         val outputFile = File.createTempFile("animated_sticker_", ".webp", context.cacheDir)
         return try {
@@ -173,14 +354,16 @@ class AureusAppsAnimatedWebpWriter(
                 )
 
                 var timestampMs = 0L
-                for (frame in frames) {
+                frames.forEachIndexed { index, frame ->
+                    // One bitmap at a time: the ladder never keeps every decoded frame alive.
                     val bitmap = BitmapFactory.decodeByteArray(frame, 0, frame.size) ?: return null
                     try {
+                        if (bitmap.width != width || bitmap.height != height) return null
                         encoder.addFrame(timestampMs, bitmap)
                     } finally {
                         bitmap.recycle()
                     }
-                    timestampMs += frameDurationMs
+                    timestampMs += frameDurationsMs[index]
                 }
 
                 encoder.assemble(timestampMs, outputUri)

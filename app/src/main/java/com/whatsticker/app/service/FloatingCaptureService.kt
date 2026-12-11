@@ -24,32 +24,51 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.ResultReceiver
 import android.os.SystemClock
+import android.text.TextUtils
 import android.util.DisplayMetrics
+import android.util.TypedValue
 import android.view.*
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.TextView
 import android.widget.Toast
 import android.graphics.drawable.AnimatedImageDrawable
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
+import androidx.core.widget.TextViewCompat
 import com.whatsticker.app.util.inspectAnimatedWebp
 import com.whatsticker.app.MainActivity
 import com.whatsticker.app.R
 import com.whatsticker.app.data.local.WhatStickerDatabase
 import com.whatsticker.app.data.model.CapturedSticker
+import com.whatsticker.app.util.ANIMATED_WEBP_TIME_BUDGET_MS
 import com.whatsticker.app.util.AnimatedWebpEncoder
 import com.whatsticker.app.util.AureusAppsAnimatedWebpWriter
 import com.whatsticker.app.util.ImageUtils
+import com.whatsticker.app.util.OptimizedWebpEncodingResult
+import com.whatsticker.app.util.optimizedEncodingFailureMessage
 import java.io.File
+import java.util.Collections
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+
+private data class RecordedGifFrame(
+    val bytes: ByteArray,
+    val captureElapsedMs: Long
+)
 
 class FloatingCaptureService : Service() {
 
@@ -67,13 +86,15 @@ class FloatingCaptureService : Service() {
         const val EXTRA_RESULT_DATA = "EXTRA_RESULT_DATA"
         const val CHANNEL_ID = "whatsticker_floating_channel"
         const val NOTIFICATION_ID = 1001
-        private const val GIF_FPS = 13
-        private const val GIF_FRAME_DURATION_MS = 1000L / GIF_FPS
+        // Nominal capture schedule only; encoded frame durations use real capture timestamps.
+        private const val GIF_CAPTURE_FPS = 13
         private const val MAX_GIF_DURATION_MS = 10_000L
         private const val MAX_GIF_FRAMES = 130
         private const val DRAG_THRESHOLD_PX = 10
         private const val DISCARD_ZONE_SIZE_DP = 72
         private const val DISCARD_ZONE_MARGIN_DP = 16
+        private const val LABEL_TEXT_MIN_SP = 5
+        private const val LABEL_TEXT_MAX_SP = 9
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning = _isRunning.asStateFlow()
@@ -81,6 +102,8 @@ class FloatingCaptureService : Service() {
 
     private lateinit var windowManager: WindowManager
     private var floatingButtonView: View? = null
+    private var floatingButtonIconView: ImageView? = null
+    private var floatingButtonLabelView: TextView? = null
     private var cropOverlayView: View? = null
     private var discardZoneView: FloatingDiscardZoneView? = null
     private var discardZoneBounds: IntRect? = null
@@ -91,16 +114,34 @@ class FloatingCaptureService : Service() {
     private var isAuthorizationPending = false
     private var isCaptureInProgress = false
     @Volatile private var isRecording = false
-    /** Set when the projection is revoked mid-recording: the incomplete GIF must not be saved. */
-    @Volatile private var discardGifOnFinish = false
-    /** True from the end of recording until cleanupAfterGif completes (encode, save, message). */
+    /** True from an own recording stop until cleanupAfterGif completes. */
     @Volatile private var isFinalizingGif = false
+    @Volatile private var gifSaveCancelled = false
     private var isStopping = false
     private var recordingJob: Job? = null
-    private val recordingFrames = mutableListOf<ByteArray>()
+    // Capture loop (IO) adds while the main thread may clear on cancel/destroy: synchronize accesses.
+    private val recordingFrames = Collections.synchronizedList(mutableListOf<RecordedGifFrame>())
     private var recordingStartMs = 0L
+    @Volatile private var recordingStopState: RecordingStopState = RecordingStopState.Idle
+    @Volatile private var recordingCloseReason: RecordingCloseReason? = null
+    @Volatile private var recordingStopRequestedMs: Long? = null
+    @Volatile private var recordingGeometryValid = true
+
+    // Recording indicator (spec 007): all of this is touched on the main thread only.
+    private var indicatorView: GifRecordingIndicatorView? = null
+    private var indicatorPillView: GifRecordingPillView? = null
+    private var indicatorPillParams: WindowManager.LayoutParams? = null
+    private var indicatorPillAttached = false
+    private var indicatorScreenArea: IntRect? = null
+    private var indicatorScreenSize: IntSize? = null
+    private var indicatorResolved = false
+    private var indicatorShownTime: RecordingTime? = null
+    private var indicatorClock: Runnable? = null
+    private var indicatorResolveFallback: Runnable? = null
+    private var recordingDeadline: Runnable? = null
 
     private var mediaProjection: MediaProjection? = null
+    private var mediaProjectionCallback: MediaProjection.Callback? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
 
@@ -239,6 +280,7 @@ class FloatingCaptureService : Service() {
 
     /** Releases the projection, reverts to SPECIAL_USE, clears the session state and shows the button. */
     private fun resetSessionState() {
+        removeGifRecordingIndicator()
         removeDiscardZone()
         releaseProjectionResources()
         revertToSpecialUse()
@@ -261,30 +303,44 @@ class FloatingCaptureService : Service() {
         val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         mediaProjection = projectionManager.getMediaProjection(resultCode, resultData)
 
-        mediaProjection?.registerCallback(
-            object : MediaProjection.Callback() {
-                override fun onStop() {
-                    val pipelineActive = isCaptureInProgress || isRecording ||
-                        isFinalizingGif || recordingJob != null
-                    removeDiscardZone()
-                    releaseProjectionResources()
-                    // Ends the GIF loop; the running job finalizes and restores the button.
-                    if (isRecording) discardGifOnFinish = true
-                    isRecording = false
-                    pendingSession = null
-                    removeCropOverlay()
-                    isSessionUiActive = false
-                    pendingCaptureType = null
-                    isAuthorizationPending = false
-                    revertToSpecialUse()
-                    if (!pipelineActive) {
-                        isCaptureInProgress = false
-                        floatingButtonView?.visibility = View.VISIBLE
+        val projectionCallback = object : MediaProjection.Callback() {
+            override fun onStop() {
+                val gifPipelineActive = isRecording || isFinalizingGif || recordingJob != null
+                if (gifPipelineActive) {
+                    when (classifyProjectionStop(recordingStopState)) {
+                        ProjectionStopClassification.Consequence -> {
+                            return
+                        }
+                        ProjectionStopClassification.ExternalRevocation -> {
+                            recordingCloseReason = RecordingCloseReason.ProjectionStopped
+                            recordingDeadline?.let { mainHandler.removeCallbacks(it) }
+                            recordingDeadline = null
+                            recordingStopRequestedMs = recordingStopRequestedMs
+                                ?: SystemClock.elapsedRealtime()
+                            removeGifRecordingIndicator()
+                            isRecording = false
+                            releaseProjectionResources(stopProjection = false)
+                            revertToSpecialUse()
+                            return
+                        }
                     }
                 }
-            },
-            Handler(Looper.getMainLooper())
-        )
+
+                removeGifRecordingIndicator()
+                removeDiscardZone()
+                releaseProjectionResources(stopProjection = false)
+                pendingSession = null
+                removeCropOverlay()
+                isSessionUiActive = false
+                pendingCaptureType = null
+                isAuthorizationPending = false
+                isCaptureInProgress = false
+                floatingButtonView?.visibility = View.VISIBLE
+                revertToSpecialUse()
+            }
+        }
+        mediaProjectionCallback = projectionCallback
+        mediaProjection?.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
 
         imageReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 2)
         virtualDisplay = mediaProjection?.createVirtualDisplay(
@@ -342,7 +398,28 @@ class FloatingCaptureService : Service() {
             elevation = 12f
         }
 
+        val labelView = TextView(this).apply {
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, LABEL_TEXT_MAX_SP.toFloat())
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            // Shrinks with the user font scale so "Guardando…" stays visible inside the 52 dp circle.
+            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                this,
+                LABEL_TEXT_MIN_SP,
+                LABEL_TEXT_MAX_SP,
+                1,
+                TypedValue.COMPLEX_UNIT_SP
+            )
+            visibility = View.GONE
+            elevation = 13f
+        }
+
         container.addView(imageView, FrameLayout.LayoutParams(imgSizePx, imgSizePx))
+        container.addView(labelView, FrameLayout.LayoutParams(imgSizePx, imgSizePx))
+        floatingButtonIconView = imageView
+        floatingButtonLabelView = labelView
         floatingButtonView = container
 
         var initialX = 0
@@ -359,6 +436,7 @@ class FloatingCaptureService : Service() {
             layoutParams.x = clamped.x
             layoutParams.y = clamped.y
             if (container.isAttachedToWindow) windowManager.updateViewLayout(container, layoutParams)
+            if (isRecording) placeGifPill()
         }
 
         container.setOnTouchListener { _, event ->
@@ -374,7 +452,7 @@ class FloatingCaptureService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val deltaX = event.rawX - initialTouchX
                     val deltaY = event.rawY - initialTouchY
-                    if (isEffectiveDrag(deltaX, deltaY, DRAG_THRESHOLD_PX)) {
+                    if (classifyFloatingButtonGesture(deltaX, deltaY, DRAG_THRESHOLD_PX) == ButtonGesture.Drag) {
                         isMoving = true
                     }
                     if (isMoving) {
@@ -394,11 +472,11 @@ class FloatingCaptureService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     // DOWN+UP without MOVE can still be a real drag: check the total displacement.
-                    if (!isMoving && isEffectiveDrag(
+                    if (!isMoving && classifyFloatingButtonGesture(
                             event.rawX - initialTouchX,
                             event.rawY - initialTouchY,
                             DRAG_THRESHOLD_PX
-                        )
+                        ) == ButtonGesture.Drag
                     ) {
                         isMoving = true
                         moveButtonTo(
@@ -409,8 +487,16 @@ class FloatingCaptureService : Service() {
                         )
                     }
                     if (!isMoving) {
-                        // Fue un click: Ocultar botón, capturar pantalla y mostrar selector de recorte
-                        onFloatingButtonClicked()
+                        val action = resolveFloatingButtonGesture(
+                            currentButtonState(),
+                            FloatingButtonTouchEvent.Release(
+                                event.rawX - initialTouchX,
+                                event.rawY - initialTouchY
+                            )
+                        )
+                        if (action == FloatingButtonGestureAction.Click) {
+                            onFloatingButtonClicked()
+                        }
                     } else {
                         moveButtonTo(Point(layoutParams.x, layoutParams.y))
                         val bounds = discardZoneBounds
@@ -435,6 +521,19 @@ class FloatingCaptureService : Service() {
         }
 
         windowManager.addView(container, layoutParams)
+        applyFloatingButtonPresentation(currentButtonState())
+    }
+
+    private fun applyFloatingButtonPresentation(state: FloatingButtonState) {
+        val presentation = resolveFloatingButtonPresentation(state)
+        floatingButtonIconView?.setImageResource(
+            if (presentation.showCameraIcon) android.R.drawable.ic_menu_camera else 0
+        )
+        floatingButtonLabelView?.apply {
+            text = presentation.visibleText
+            visibility = if (presentation.visibleText == null) View.GONE else View.VISIBLE
+        }
+        floatingButtonView?.contentDescription = presentation.visibleText ?: "Capturar pantalla"
     }
 
     /** Maps the service flags to the single availability state used by the discard zone. */
@@ -443,8 +542,7 @@ class FloatingCaptureService : Service() {
         isSessionUiActive || cropOverlayView != null -> FloatingButtonState.SelectingArea
         isRecording -> FloatingButtonState.GifRecording
         isFinalizingGif -> FloatingButtonState.GifFinishing
-        isCaptureInProgress ->
-            if (recordingJob != null) FloatingButtonState.GifFinishing else FloatingButtonState.StaticCapture
+        isCaptureInProgress -> FloatingButtonState.StaticCapture
         else -> FloatingButtonState.Available
     }
 
@@ -569,14 +667,25 @@ class FloatingCaptureService : Service() {
     private fun stopCaptureMode() {
         if (isStopping) return
         isStopping = true
+        val modeOff = resolveFloatingButtonModeOff(currentButtonState())
+        if (modeOff.cancelSaving) {
+            gifSaveCancelled = true
+            recordingJob?.cancel(CancellationException("Capture mode disabled while saving GIF"))
+            recordingJob = null
+            // Frames stay until onDestroy: clearing here raced with the capture loop's add().
+        }
+        removeGifRecordingIndicator()
         removeDiscardZone()
         closeRequestActivity()
+        modeOff.userMessage?.let { message ->
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        }
         stopSelf()
     }
 
     private fun onFloatingButtonClicked() {
         if (isRecording) {
-            stopGifRecording()
+            stopGifRecording(OwnStopReason.UserStopClick)
             return
         }
         if (isAuthorizationPending || isCaptureInProgress) return
@@ -722,7 +831,9 @@ class FloatingCaptureService : Service() {
                         pendingCaptureType = null
                         val session = CaptureSession(
                             type = type,
-                            area = android.graphics.Rect(rect.left, rect.top, rect.right, rect.bottom)
+                            area = android.graphics.Rect(rect.left, rect.top, rect.right, rect.bottom),
+                            screenSizeAtStart = liveScreenSize,
+                            captureImageSizeAtStart = IntSize(screenWidth, screenHeight)
                         )
                         pendingSession = session
                         isSessionUiActive = false
@@ -937,120 +1048,544 @@ class FloatingCaptureService : Service() {
     private fun startGifRecording(session: CaptureSession) {
         if (isRecording) return
         removeDiscardZone()
-        discardGifOnFinish = false
         isRecording = true
+        isFinalizingGif = false
+        gifSaveCancelled = false
         isCaptureInProgress = true
         recordingStartMs = SystemClock.elapsedRealtime()
+        recordingStopState = RecordingStopState.Recording
+        recordingCloseReason = null
+        recordingStopRequestedMs = null
+        recordingGeometryValid = true
         recordingFrames.clear()
         floatingButtonView?.visibility = View.VISIBLE
-        Toast.makeText(this, "Grabando GIF... pulsa el botón para detener", Toast.LENGTH_SHORT).show()
+        applyFloatingButtonPresentation(FloatingButtonState.GifRecording)
+        showGifRecordingIndicator(session)
+        recordingDeadline = Runnable {
+            if (isRecording) stopGifRecording(OwnStopReason.DurationLimit)
+        }.also { mainHandler.postDelayed(it, MAX_GIF_DURATION_MS) }
 
         recordingJob = serviceScope.launch {
-            var frameIndex = 0
+            val captureJob = launch {
+                var frameIndex = 0
+            // Reused for every frame check so the loop does not allocate.
+            val liveMetrics = DisplayMetrics()
             try {
                 // Let the overlay window close and the reader deliver a clean frame.
                 delay(200)
                 while (isActive && isRecording &&
-                    SystemClock.elapsedRealtime() - recordingStartMs < MAX_GIF_DURATION_MS &&
+                    isFrameWithinRecordingWindow(
+                        frameTimestampMs = SystemClock.elapsedRealtime(),
+                        recordingStartMs = recordingStartMs,
+                        maxDurationMs = MAX_GIF_DURATION_MS,
+                        stopRequestedMs = recordingStopRequestedMs
+                    ) &&
                     recordingFrames.size < MAX_GIF_FRAMES
                 ) {
                     val full = captureScreenBitmapSync()
+                    val frameTimestampMs = SystemClock.elapsedRealtime()
                     if (full != null) {
+                        if (!isFrameWithinRecordingWindow(
+                                frameTimestampMs,
+                                recordingStartMs,
+                                MAX_GIF_DURATION_MS,
+                                recordingStopRequestedMs
+                            )
+                        ) {
+                            full.recycle()
+                            break
+                        }
+                        @Suppress("DEPRECATION")
+                        windowManager.defaultDisplay.getRealMetrics(liveMetrics)
+                        val start = session.captureImageSizeAtStart
+                        val screenAtStart = session.screenSizeAtStart
+                        val geometryChanged =
+                            liveMetrics.widthPixels != screenAtStart.width ||
+                                liveMetrics.heightPixels != screenAtStart.height ||
+                                full.width != start.width || full.height != start.height ||
+                                screenWidth != start.width || screenHeight != start.height
+                        if (geometryChanged) {
+                            full.recycle()
+                            // Never save a GIF cropped with a stale area.
+                            recordingGeometryValid = false
+                            recordingDeadline?.let { mainHandler.removeCallbacks(it) }
+                            recordingDeadline = null
+                            withContext(Dispatchers.Main) { removeGifRecordingIndicator() }
+                            isRecording = false
+                            break
+                        }
                         val area = session.area
                         val cropped = ImageUtils.cropBitmap(full, area.left, area.top, area.width(), area.height())
                         full.recycle()
                         val bytes = ImageUtils.processStickerFrame(cropped, 60)
                         cropped.recycle()
-                        if (bytes.isNotEmpty()) {
-                            recordingFrames.add(bytes)
+                        val frameAccepted = bytes.isNotEmpty() && isRecording &&
+                            isFrameWithinRecordingWindow(
+                                frameTimestampMs = SystemClock.elapsedRealtime(),
+                                recordingStartMs = recordingStartMs,
+                                maxDurationMs = MAX_GIF_DURATION_MS,
+                                stopRequestedMs = recordingStopRequestedMs
+                            )
+                        if (frameAccepted) {
+                            recordingFrames.add(
+                                RecordedGifFrame(
+                                    bytes = bytes,
+                                    captureElapsedMs = frameTimestampMs - recordingStartMs
+                                )
+                            )
+                        } else if (!bytes.isEmpty()) {
+                            break
                         }
                     }
                     frameIndex++
-                    val nextFrameAt = recordingStartMs + (frameIndex * 1000L) / GIF_FPS
+                    val nextFrameAt = recordingStartMs + (frameIndex * 1000L) / GIF_CAPTURE_FPS
                     val wait = nextFrameAt - SystemClock.elapsedRealtime()
                     if (wait > 0) delay(wait)
                 }
             } catch (_: Exception) {
                 // La limpieza se ejecuta en el finally
-            } finally {
-                finishGifRecording()
+                } finally {
+                    if (isRecording && recordingStopState == RecordingStopState.Recording) {
+                        withContext(Dispatchers.Main) {
+                            stopGifRecording(OwnStopReason.DurationLimit)
+                        }
+                    }
+                }
+            }
+            captureJob.join()
+            finishGifRecording()
+        }
+    }
+
+    /** Main thread: marks precedence, removes indication and enters GifFinishing. */
+    private fun stopGifRecording(reason: OwnStopReason) {
+        if (recordingStopState != RecordingStopState.Recording) return
+        recordingStopRequestedMs = recordingStopRequestedMs ?: SystemClock.elapsedRealtime()
+        recordingDeadline?.let { mainHandler.removeCallbacks(it) }
+        recordingDeadline = null
+        recordingStopState = requestOwnStop(recordingStopState, reason)
+        recordingCloseReason = when (reason) {
+            OwnStopReason.DurationLimit -> RecordingCloseReason.DurationLimit
+            OwnStopReason.UserStopClick -> RecordingCloseReason.UserStopClick
+        }
+        isRecording = false
+        isFinalizingGif = true
+        removeGifRecordingIndicator()
+        applyFloatingButtonPresentation(FloatingButtonState.GifFinishing)
+    }
+
+    private fun bringFloatingButtonToFront() {
+        val button = floatingButtonView ?: return
+        if (!button.isAttachedToWindow) return
+
+        val params = button.layoutParams as? WindowManager.LayoutParams ?: return
+
+        try {
+            windowManager.removeViewImmediate(button)
+            windowManager.addView(button, params)
+        } catch (e: Exception) {
+            android.util.Log.e(
+                "FloatingCaptureService",
+                "Cannot bring floating button to front",
+                e
+            )
+        }
+    }
+
+    private fun overlayWindowType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+
+    /**
+     * Adds the non-touchable veil window and starts the countdown clock right away, without
+     * waiting for any captured frame. Geometry is resolved once the window has been laid out.
+     */
+    private fun showGifRecordingIndicator(session: CaptureSession) {
+        removeGifRecordingIndicator()
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        val view = GifRecordingIndicatorView(this)
+        indicatorResolved = false
+        view.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            if (v.width > 0 && v.height > 0 && !indicatorResolved) {
+                // Out of the layout pass: the pill window is added from a clean main-thread turn.
+                mainHandler.post { resolveGifIndicatorGeometry(session) }
+            }
+        }
+        try {
+            windowManager.addView(view, params)
+            indicatorView = view
+
+            bringFloatingButtonToFront()
+        } catch (e: Exception) {
+            android.util.Log.e("FloatingCaptureService", "Cannot show recording indicator", e)
+            removeGifRecordingIndicator()
+            return
+        }
+
+        // If no layout is ever reported, decide with what is measurable (-> unavailable).
+        val fallback = Runnable { resolveGifIndicatorGeometry(session) }
+        indicatorResolveFallback = fallback
+        mainHandler.postDelayed(fallback, 1000L)
+
+        val clock = object : Runnable {
+            override fun run() {
+                if (indicatorClock !== this) return
+                val elapsed = SystemClock.elapsedRealtime() - recordingStartMs
+                val time = remainingRecordingTime(elapsed)
+                if (time != indicatorShownTime) {
+                    indicatorShownTime = time
+                    indicatorPillView?.setRecordingTime(time)
+                    if (indicatorPillAttached) placeGifPill()
+                }
+                if (time.secondsRemaining == 0) {
+                    stopGifRecording(OwnStopReason.DurationLimit)
+                    return
+                }
+                // Next label change: when remaining drops to (seconds - 1) whole seconds.
+                val nextAt = recordingStartMs + GIF_RECORDING_MAX_DURATION_MS -
+                    (time.secondsRemaining - 1) * 1000L
+                mainHandler.postDelayed(
+                    this,
+                    (nextAt - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
+                )
+            }
+        }
+        indicatorClock = clock
+        mainHandler.post(clock)
+    }
+
+    /** Measures the veil window once and applies/aborts according to validateGifIndicatorGeometry. */
+    private fun resolveGifIndicatorGeometry(session: CaptureSession) {
+        val view = indicatorView ?: return
+        if (indicatorResolved) return
+        indicatorResolved = true
+        indicatorResolveFallback?.let { mainHandler.removeCallbacks(it) }
+        indicatorResolveFallback = null
+
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(metrics)
+        val screenNow = IntSize(metrics.widthPixels, metrics.heightPixels)
+        val imageNow = imageReader?.let { IntSize(it.width, it.height) } ?: IntSize(0, 0)
+        val laidOut = view.width > 0 && view.height > 0
+        val location = IntArray(2)
+        if (laidOut) view.getLocationOnScreen(location)
+        val density = resources.displayMetrics.density
+        val area = session.area
+        val result = validateGifIndicatorGeometry(
+            areaInCaptureImage = IntRect(area.left, area.top, area.right, area.bottom),
+            captureImageSizeAtStart = session.captureImageSizeAtStart,
+            captureImageSizeNow = imageNow,
+            screenSizeAtStart = session.screenSizeAtStart,
+            screenSizeNow = screenNow,
+            indicatorWindowOriginOnScreen = if (laidOut) IntPoint(location[0], location[1]) else null,
+            indicatorWindowSize = if (laidOut) IntSize(view.width, view.height) else null,
+            contourWidthPx = (3 * density).toInt().coerceAtLeast(1),
+            contourGapPx = (2 * density).toInt().coerceAtLeast(1)
+        )
+        when (result) {
+            is GifIndicatorGeometry.Aligned -> {
+                view.setGeometry(result.localArea, result.veilRects, result.contourRects)
+                indicatorScreenArea = IntRect(
+                    result.localArea.left + location[0],
+                    result.localArea.top + location[1],
+                    result.localArea.right + location[0],
+                    result.localArea.bottom + location[1]
+                )
+                indicatorScreenSize = screenNow
+                indicatorPillView = GifRecordingPillView(this).also {
+                    it.setRecordingTime(
+                        remainingRecordingTime(SystemClock.elapsedRealtime() - recordingStartMs)
+                    )
+                }
+                placeGifPill()
+            }
+            is GifIndicatorGeometry.IndicatorUnavailable -> {
+                // RF-16: no alignable indication; recording continues unchanged.
+                removeGifRecordingIndicator()
+            }
+            is GifIndicatorGeometry.CropInvalid -> {
+                // RF-17: the crop no longer maps to the screen; never save this GIF.
+                removeGifRecordingIndicator()
+                recordingGeometryValid = false
+                recordingDeadline?.let { mainHandler.removeCallbacks(it) }
+                recordingDeadline = null
+                isRecording = false
             }
         }
     }
 
-    private fun stopGifRecording() {
-        isRecording = false
+    private fun currentButtonBounds(): IntRect {
+        val container = floatingButtonView ?: return IntRect(0, 0, 0, 0)
+        val params = container.layoutParams as? WindowManager.LayoutParams
+            ?: return IntRect(0, 0, 0, 0)
+        val size = container.width.takeIf { it > 0 } ?: (56 * resources.displayMetrics.density).toInt()
+        return IntRect(params.x, params.y, params.x + size, params.y + size)
+    }
+
+    private fun currentCutouts(): List<IntRect> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
+        return try {
+            windowManager.currentWindowMetrics.windowInsets.displayCutout
+                ?.boundingRects
+                ?.map { IntRect(it.left, it.top, it.right, it.bottom) }
+                ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** Computes the pill position from the current button/time and adds, moves or detaches its window. */
+    private fun placeGifPill() {
+        val pill = indicatorPillView ?: return
+        val area = indicatorScreenArea ?: return
+        val screen = indicatorScreenSize ?: return
+        val (complete, compact) = pill.measurePill(screen.width, screen.height)
+        val placement = decideGifPillPlacement(
+            selectedArea = area,
+            completePillSize = complete,
+            compactPillSize = compact,
+            screenSize = screen,
+            floatingButtonBounds = currentButtonBounds(),
+            cutoutExclusions = currentCutouts(),
+            outsideGapPx = (4 * resources.displayMetrics.density).toInt()
+        )
+        val bounds: IntRect = when (placement) {
+            is GifPillPlacement.Complete -> { pill.setCompact(false); placement.bounds }
+            is GifPillPlacement.Compact -> { pill.setCompact(true); placement.bounds }
+            is GifPillPlacement.Omitted -> {
+                detachGifPill()
+                return
+            }
+        }
+        try {
+            val existing = indicatorPillParams
+            if (indicatorPillAttached && existing != null) {
+                existing.x = bounds.left
+                existing.y = bounds.top
+                windowManager.updateViewLayout(pill, existing)
+            } else {
+                val params = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    overlayWindowType(),
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = bounds.left
+                    y = bounds.top
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
+                windowManager.addView(pill, params)
+                indicatorPillParams = params
+                indicatorPillAttached = true
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("FloatingCaptureService", "Cannot place recording pill", e)
+            detachGifPill()
+        }
+    }
+
+    /** Removes only the pill window; veil and contour stay. */
+    private fun detachGifPill() {
+        val pill = indicatorPillView
+        val wasAttached = indicatorPillAttached
+        indicatorPillAttached = false
+        indicatorPillParams = null
+        if (pill != null && wasAttached) {
+            try {
+                windowManager.removeView(pill)
+            } catch (_: IllegalArgumentException) {
+                // Already detached.
+            }
+        }
+    }
+
+    /** Idempotent: cancels the clock and removes every indicator window; safe from any state. */
+    private fun removeGifRecordingIndicator() {
+        indicatorClock?.let { mainHandler.removeCallbacks(it) }
+        indicatorClock = null
+        indicatorResolveFallback?.let { mainHandler.removeCallbacks(it) }
+        indicatorResolveFallback = null
+        detachGifPill()
+        val view = indicatorView
+        indicatorView = null
+        indicatorPillView = null
+        indicatorScreenArea = null
+        indicatorScreenSize = null
+        indicatorShownTime = null
+        indicatorResolved = true
+        if (view != null) {
+            try {
+                windowManager.removeView(view)
+            } catch (_: IllegalArgumentException) {
+                // Already detached.
+            }
+        }
     }
 
     private suspend fun finishGifRecording() {
-        // Set before isRecording=false so there is never a gap between recording and finalizing.
-        isFinalizingGif = true
         isRecording = false
+        val stopState = recordingStopState
+        val closeReason = recordingCloseReason ?: RecordingCloseReason.DurationLimit
+
+        // The capture loop has ended, so no more frames can be acquired. UI and projection cleanup
+        // deliberately complete before any encoding or persistence work starts.
+        try {
+            withContext(Dispatchers.Main) {
+                removeGifRecordingIndicator()
+                if (stopState is RecordingStopState.OwnStopRequested) {
+                    isFinalizingGif = true
+                    applyFloatingButtonPresentation(FloatingButtonState.GifFinishing)
+                }
+                releaseProjectionResources()
+                revertToSpecialUse()
+            }
+        } catch (_: Exception) {
+            // onDestroy performs the same idempotent resource cleanup.
+        }
+
         val frames = recordingFrames.toList()
         recordingFrames.clear()
+        val disposition = resolveRecordingCloseDisposition(
+            stopState = stopState,
+            closeReason = closeReason,
+            framesCount = frames.size,
+            allFramesIdentical = frames.isNotEmpty() && allByteFramesIdentical(frames.map { it.bytes }),
+            geometryValid = recordingGeometryValid
+        )
+        if (disposition is RecordingCloseDisposition.Discard) {
+            cleanupAfterGif(recordingDiscardMessage(disposition))
+            return
+        }
 
-        if (discardGifOnFinish) {
-            // Projection revoked mid-recording: the GIF is incomplete (spec 001 RF-20), do not save.
-            discardGifOnFinish = false
-            cleanupAfterGif("No se pudo grabar el GIF")
-            return
-        }
-        if (frames.isEmpty()) {
-            cleanupAfterGif("No se pudo grabar el GIF")
-            return
-        }
-        if (allByteFramesIdentical(frames)) {
-            cleanupAfterGif("El área no contiene movimiento")
-            return
-        }
+        val recordingDurationMs = (
+            (recordingStopRequestedMs ?: (recordingStartMs + MAX_GIF_DURATION_MS)) - recordingStartMs
+        ).coerceIn(0L, MAX_GIF_DURATION_MS)
+        val frameDurationsMs = calculateFrameDurationsMs(
+            captureInstantsMs = frames.map { it.captureElapsedMs },
+            totalDurationMs = recordingDurationMs
+        )
 
         var savedFile: File? = null
+        var insertedStickerId: Long? = null
         try {
-            val encoder = AnimatedWebpEncoder(
-                writer = AureusAppsAnimatedWebpWriter(this@FloatingCaptureService)
-            )
-            val bytes = encoder.encodeCompressed(frames, GIF_FRAME_DURATION_MS)
-            if (bytes == null) {
-                cleanupAfterGif("No se pudo generar el GIF (máximo 500 KB)")
-                return
-            }
-            savedFile = ImageUtils.saveStickerToFile(
-                this@FloatingCaptureService,
-                bytes,
-                "animated"
-            )
-            val inspection = inspectAnimatedWebp(bytes)
-            val decodeCheck = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                decodeAnimatedWebp(savedFile)
-            } else {
-                DecodeCheck.NOT_APPLICABLE
-            }
-            if (saveDisposition(inspection, decodeCheck) == SaveDisposition.DISCARD) {
-                // Only the file just created is removed; a failed delete must not break cleanup.
-                try {
-                    savedFile.delete()
-                } catch (e: Exception) {
-                    // Ignored on purpose.
-                }
-                savedFile = null
-                cleanupAfterGif("No se pudo generar un GIF con movimiento")
-                return
-            }
-            val db = WhatStickerDatabase.getInstance(this@FloatingCaptureService)
-            db.stickerDao().insertSticker(
-                CapturedSticker(
-                    filePath = savedFile.absolutePath,
-                    originalWidth = 512,
-                    originalHeight = 512,
-                    isAnimated = true,
-                    emojis = "✨",
-                    packId = null
+            withTimeout(ANIMATED_WEBP_TIME_BUDGET_MS) {
+                currentCoroutineContext().ensureActive()
+                val encoder = AnimatedWebpEncoder(
+                    writer = AureusAppsAnimatedWebpWriter(this@FloatingCaptureService)
                 )
-            )
-            cleanupAfterGif("¡GIF capturado y guardado en WhatSticker!")
-        } catch (e: Exception) {
-            savedFile?.delete()
+                val encodingContext = currentCoroutineContext()
+                val encoding = encoder.encodeCompressedOptimized(
+                    frames = frames.map { it.bytes },
+                    frameDurationsMs = frameDurationsMs,
+                    timeBudgetMs = ANIMATED_WEBP_TIME_BUDGET_MS,
+                    currentTimeMs = SystemClock::elapsedRealtime,
+                    isCancelled = { gifSaveCancelled || !encodingContext.isActive }
+                )
+                if (gifSaveCancelled) throw CancellationException("GIF save cancelled")
+                if (encoding !is OptimizedWebpEncodingResult.Success) {
+                    // Every non-success result maps to exactly one text; only success maps to null.
+                    cleanupAfterGif(checkNotNull(optimizedEncodingFailureMessage(encoding)))
+                    return@withTimeout
+                }
+                val bytes = encoding.bytes
+
+                currentCoroutineContext().ensureActive()
+                savedFile = ImageUtils.saveStickerToFile(
+                    this@FloatingCaptureService,
+                    bytes,
+                    "animated"
+                )
+                val finalFile = savedFile ?: throw IllegalStateException("GIF file was not created")
+                if (!finalFile.exists() || finalFile.length() <= 0L) {
+                    throw IllegalStateException("GIF file was not written")
+                }
+
+                val inspection = inspectAnimatedWebp(bytes)
+                val decodeCheck = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    decodeAnimatedWebp(finalFile)
+                } else {
+                    DecodeCheck.NOT_APPLICABLE
+                }
+                if (saveDisposition(inspection, decodeCheck) == SaveDisposition.DISCARD) {
+                    deleteFileSafely(finalFile)
+                    savedFile = null
+                    cleanupAfterGif("No se pudo generar un GIF con movimiento")
+                    return@withTimeout
+                }
+
+                currentCoroutineContext().ensureActive()
+                val db = WhatStickerDatabase.getInstance(this@FloatingCaptureService)
+                insertedStickerId = db.stickerDao().insertSticker(
+                    CapturedSticker(
+                        filePath = finalFile.absolutePath,
+                        originalWidth = 512,
+                        originalHeight = 512,
+                        isAnimated = true,
+                        emojis = "✨",
+                        packId = null
+                    )
+                )
+                currentCoroutineContext().ensureActive()
+                cleanupAfterGif("¡GIF capturado y guardado en WhatSticker!")
+            }
+        } catch (_: TimeoutCancellationException) {
+            rollbackGifSave(savedFile, insertedStickerId)
+            cleanupAfterGif("Tiempo de procesamiento excedido")
+        } catch (_: CancellationException) {
+            rollbackGifSave(savedFile, insertedStickerId)
+            if (!gifSaveCancelled && !isStopping) {
+                cleanupAfterGif("Captura cancelada")
+            }
+        } catch (_: Exception) {
+            rollbackGifSave(savedFile, insertedStickerId)
             cleanupAfterGif("No se pudo guardar el GIF")
+        }
+    }
+
+    private suspend fun rollbackGifSave(file: File?, insertedStickerId: Long?) {
+        withContext(NonCancellable) {
+            insertedStickerId?.let { stickerId ->
+                try {
+                    WhatStickerDatabase.getInstance(this@FloatingCaptureService)
+                        .stickerDao()
+                        .deleteStickerById(stickerId)
+                } catch (e: Exception) {
+                    android.util.Log.e("FloatingCaptureService", "Cannot roll back GIF record", e)
+                }
+            }
+            file?.let(::deleteFileSafely)
+        }
+    }
+
+    private fun deleteFileSafely(file: File) {
+        try {
+            if (file.exists()) file.delete()
+        } catch (e: Exception) {
+            android.util.Log.w("FloatingCaptureService", "Cannot delete GIF file", e)
         }
     }
 
@@ -1066,27 +1601,69 @@ class FloatingCaptureService : Service() {
     private suspend fun cleanupAfterGif(message: String) {
         withContext(Dispatchers.Main) {
             try {
+                removeGifRecordingIndicator()
                 removeDiscardZone()
+                // Projection release already happened before encoding; this call is an idempotent guard.
                 releaseProjectionResources()
                 revertToSpecialUse()
                 pendingSession = null
                 isCaptureInProgress = false
                 recordingJob = null
-                floatingButtonView?.visibility = View.VISIBLE
-                Toast.makeText(this@FloatingCaptureService, message, Toast.LENGTH_SHORT).show()
+                recordingDeadline?.let { mainHandler.removeCallbacks(it) }
+                recordingDeadline = null
+                recordingStopState = RecordingStopState.Idle
+                recordingCloseReason = null
+                recordingStopRequestedMs = null
+                recordingGeometryValid = true
+                isFinalizingGif = false
+                gifSaveCancelled = false
+                if (!isStopping) {
+                    floatingButtonView?.visibility = View.VISIBLE
+                    applyFloatingButtonPresentation(FloatingButtonState.Available)
+                    Toast.makeText(this@FloatingCaptureService, message, Toast.LENGTH_SHORT).show()
+                }
             } finally {
                 // Last assignment: the state only returns to Available once cleanup is complete.
                 isFinalizingGif = false
             }
         }
     }
-    private fun releaseProjectionResources() {
-        virtualDisplay?.release()
+
+    /** Idempotent; unregisters before stop() to prevent callback recursion. */
+    private fun releaseProjectionResources(stopProjection: Boolean = true) {
+        val display = virtualDisplay
+        val reader = imageReader
+        val projection = mediaProjection
+        val callback = mediaProjectionCallback
         virtualDisplay = null
-        imageReader?.close()
         imageReader = null
-        mediaProjection?.stop()
         mediaProjection = null
+        mediaProjectionCallback = null
+
+        try {
+            display?.release()
+        } catch (_: Exception) {
+            // Already released.
+        }
+        try {
+            reader?.close()
+        } catch (_: Exception) {
+            // Already closed.
+        }
+        if (projection != null && callback != null) {
+            try {
+                projection.unregisterCallback(callback)
+            } catch (_: Exception) {
+                // The callback may already have been detached by the system.
+            }
+        }
+        if (stopProjection && projection != null) {
+            try {
+                projection.stop()
+            } catch (_: Exception) {
+                // The platform may already have stopped the projection.
+            }
+        }
     }
 
     private suspend fun saveStickerFromCrop(croppedBitmap: Bitmap) {
@@ -1137,6 +1714,9 @@ class FloatingCaptureService : Service() {
         super.onDestroy()
         closeRequestActivity()
         _isRunning.value = false
+        removeGifRecordingIndicator()
+        recordingDeadline?.let { mainHandler.removeCallbacks(it) }
+        recordingDeadline = null
         removeDiscardZone()
         floatingButtonView?.let {
             try {
@@ -1145,6 +1725,8 @@ class FloatingCaptureService : Service() {
                 // Already detached.
             }
             floatingButtonView = null
+            floatingButtonIconView = null
+            floatingButtonLabelView = null
         }
         try {
             removeCropOverlay()
@@ -1157,7 +1739,10 @@ class FloatingCaptureService : Service() {
         recordingJob?.cancel()
         recordingJob = null
         isRecording = false
-        discardGifOnFinish = false
+        recordingStopState = RecordingStopState.Idle
+        recordingCloseReason = null
+        recordingStopRequestedMs = null
+        recordingGeometryValid = true
         isFinalizingGif = false
         isCaptureInProgress = false
         pendingCaptureType = null
