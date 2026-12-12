@@ -19,7 +19,7 @@ enum class FloatingButtonState {
 }
 
 data class FloatingButtonPresentation(
-    val visibleText: String?,
+    val showLoader: Boolean,
     val showCameraIcon: Boolean,
     val canInitiateCapture: Boolean,
     val canStopRecording: Boolean,
@@ -50,7 +50,7 @@ data class FloatingButtonModeOffDecision(
 fun resolveFloatingButtonPresentation(state: FloatingButtonState): FloatingButtonPresentation =
     when (state) {
         FloatingButtonState.GifFinishing -> FloatingButtonPresentation(
-            visibleText = "Guardando…",
+            showLoader = true,
             showCameraIcon = false,
             canInitiateCapture = false,
             canStopRecording = false,
@@ -58,7 +58,7 @@ fun resolveFloatingButtonPresentation(state: FloatingButtonState): FloatingButto
             allowDiscardZone = false
         )
         FloatingButtonState.GifRecording -> FloatingButtonPresentation(
-            visibleText = null,
+            showLoader = false,
             showCameraIcon = true,
             canInitiateCapture = false,
             canStopRecording = true,
@@ -66,7 +66,7 @@ fun resolveFloatingButtonPresentation(state: FloatingButtonState): FloatingButto
             allowDiscardZone = false
         )
         FloatingButtonState.Available -> FloatingButtonPresentation(
-            visibleText = null,
+            showLoader = false,
             showCameraIcon = true,
             canInitiateCapture = true,
             canStopRecording = false,
@@ -77,7 +77,7 @@ fun resolveFloatingButtonPresentation(state: FloatingButtonState): FloatingButto
         FloatingButtonState.SelectingArea,
         FloatingButtonState.StaticCapture,
         FloatingButtonState.Removed -> FloatingButtonPresentation(
-            visibleText = null,
+            showLoader = false,
             showCameraIcon = state != FloatingButtonState.Removed,
             canInitiateCapture = false,
             canStopRecording = false,

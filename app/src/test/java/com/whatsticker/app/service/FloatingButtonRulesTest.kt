@@ -166,10 +166,10 @@ class FloatingButtonRulesTest {
     }
 
     @Test
-    fun savingStatePresentationUsesExactLabelAndDisablesCapture() {
+    fun savingStatePresentationShowsLoaderAndDisablesCapture() {
         val presentation = resolveFloatingButtonPresentation(FloatingButtonState.GifFinishing)
 
-        assertEquals("Guardando…", presentation.visibleText)
+        assertTrue(presentation.showLoader)
         assertFalse(presentation.showCameraIcon)
         assertFalse(presentation.canInitiateCapture)
         assertFalse(presentation.canStopRecording)
@@ -178,14 +178,25 @@ class FloatingButtonRulesTest {
     }
 
     @Test
+    fun loaderOnlyShowsWhileGifIsFinishing() {
+        FloatingButtonState.values().forEach { state ->
+            assertEquals(
+                state.name,
+                state == FloatingButtonState.GifFinishing,
+                resolveFloatingButtonPresentation(state).showLoader
+            )
+        }
+    }
+
+    @Test
     fun availableAndRecordingPresentationsPreserveCurrentTapBehavior() {
         val available = resolveFloatingButtonPresentation(FloatingButtonState.Available)
         val recording = resolveFloatingButtonPresentation(FloatingButtonState.GifRecording)
 
-        assertEquals(null, available.visibleText)
+        assertFalse(available.showLoader)
         assertTrue(available.showCameraIcon)
         assertTrue(available.canInitiateCapture)
-        assertEquals(null, recording.visibleText)
+        assertFalse(recording.showLoader)
         assertTrue(recording.showCameraIcon)
         assertTrue(recording.canStopRecording)
         assertFalse(recording.allowDiscardZone)

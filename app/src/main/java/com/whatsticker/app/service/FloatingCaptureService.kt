@@ -11,6 +11,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.ColorStateList
 import android.graphics.*
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -24,18 +25,15 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.ResultReceiver
 import android.os.SystemClock
-import android.text.TextUtils
 import android.util.DisplayMetrics
-import android.util.TypedValue
 import android.view.*
 import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.TextView
 import android.widget.Toast
 import android.graphics.drawable.AnimatedImageDrawable
+import android.widget.ProgressBar
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
-import androidx.core.widget.TextViewCompat
 import com.whatsticker.app.util.inspectAnimatedWebp
 import com.whatsticker.app.MainActivity
 import com.whatsticker.app.R
@@ -93,8 +91,6 @@ class FloatingCaptureService : Service() {
         private const val DRAG_THRESHOLD_PX = 10
         private const val DISCARD_ZONE_SIZE_DP = 72
         private const val DISCARD_ZONE_MARGIN_DP = 16
-        private const val LABEL_TEXT_MIN_SP = 5
-        private const val LABEL_TEXT_MAX_SP = 9
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning = _isRunning.asStateFlow()
@@ -103,7 +99,7 @@ class FloatingCaptureService : Service() {
     private lateinit var windowManager: WindowManager
     private var floatingButtonView: View? = null
     private var floatingButtonIconView: ImageView? = null
-    private var floatingButtonLabelView: TextView? = null
+    private var floatingButtonLoaderView: ProgressBar? = null
     private var cropOverlayView: View? = null
     private var discardZoneView: FloatingDiscardZoneView? = null
     private var discardZoneBounds: IntRect? = null
@@ -379,7 +375,6 @@ class FloatingCaptureService : Service() {
 
         // Creamos una vista de botón flotante estilizada con icono
         val container = FrameLayout(this)
-        val containerSizePx = (56 * resources.displayMetrics.density).toInt()
         container.setPadding(8, 8, 8, 8)
 
         val imgSizePx = (52 * resources.displayMetrics.density).toInt()
@@ -398,28 +393,21 @@ class FloatingCaptureService : Service() {
             elevation = 12f
         }
 
-        val labelView = TextView(this).apply {
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, LABEL_TEXT_MAX_SP.toFloat())
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            // Shrinks with the user font scale so "Guardando…" stays visible inside the 52 dp circle.
-            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
-                this,
-                LABEL_TEXT_MIN_SP,
-                LABEL_TEXT_MAX_SP,
-                1,
-                TypedValue.COMPLEX_UNIT_SP
-            )
+        // The icon view paints its opaque circle at elevation 12f, so the loader needs a higher
+        // elevation to be drawn above it.
+        val loaderView = ProgressBar(this).apply {
             visibility = View.GONE
+            indeterminateTintList = ColorStateList.valueOf(Color.WHITE)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             elevation = 13f
         }
 
+        val loaderSizePx = (28 * resources.displayMetrics.density).toInt()
+
         container.addView(imageView, FrameLayout.LayoutParams(imgSizePx, imgSizePx))
-        container.addView(labelView, FrameLayout.LayoutParams(imgSizePx, imgSizePx))
+        container.addView(loaderView, FrameLayout.LayoutParams(loaderSizePx, loaderSizePx, Gravity.CENTER))
         floatingButtonIconView = imageView
-        floatingButtonLabelView = labelView
+        floatingButtonLoaderView = loaderView
         floatingButtonView = container
 
         var initialX = 0
@@ -529,11 +517,9 @@ class FloatingCaptureService : Service() {
         floatingButtonIconView?.setImageResource(
             if (presentation.showCameraIcon) android.R.drawable.ic_menu_camera else 0
         )
-        floatingButtonLabelView?.apply {
-            text = presentation.visibleText
-            visibility = if (presentation.visibleText == null) View.GONE else View.VISIBLE
-        }
-        floatingButtonView?.contentDescription = presentation.visibleText ?: "Capturar pantalla"
+        floatingButtonLoaderView?.visibility = if (presentation.showLoader) View.VISIBLE else View.GONE
+        floatingButtonView?.contentDescription =
+            if (presentation.showLoader) "Guardando…" else "Capturar pantalla"
     }
 
     /** Maps the service flags to the single availability state used by the discard zone. */
@@ -1726,7 +1712,7 @@ class FloatingCaptureService : Service() {
             }
             floatingButtonView = null
             floatingButtonIconView = null
-            floatingButtonLabelView = null
+            floatingButtonLoaderView = null
         }
         try {
             removeCropOverlay()
