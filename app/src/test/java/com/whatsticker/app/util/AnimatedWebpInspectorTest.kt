@@ -1,5 +1,7 @@
 package com.whatsticker.app.util
 
+import com.whatsticker.app.domain.whatsapp.WebpStructureType
+import com.whatsticker.app.domain.whatsapp.structureTypeOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -152,5 +154,77 @@ class AnimatedWebpInspectorTest {
     fun absurdRiffSizeDoesNotThrow() {
         val bytes = "RIFF".toByteArray() + byteArrayOf(-1, -1, -1, -1) + "WEBP".toByteArray()
         assertEquals(AnimatedWebpRejection.RIFF_SIZE_MISMATCH, inspectAnimatedWebp(bytes).rejection)
+    }
+
+    // ---- Structural classification reused by the export rules (spec 009, RF-3) ----
+
+    /** A plain lossy image: no extended header and no animation block. */
+    private fun staticVp8() = chunk("VP8 ", ByteArray(20))
+
+    @Test
+    fun intactStaticContainerIsNotAnAcceptableAnimation() {
+        val inspection = inspectAnimatedWebp(riff(staticVp8()))
+
+        assertTrue(inspection.isContainerValid)
+        assertFalse(inspection.hasVp8x || inspection.hasAnimationFlag || inspection.hasAnim)
+        assertEquals(0, inspection.frameCount)
+        assertFalse(isAcceptableAnimatedWebp(inspection))
+    }
+
+    @Test
+    fun structureProbe_readsAStaticContainerAsIntactAndStatic() {
+        val probe = inspectAnimatedWebp(riff(staticVp8())).toStructureProbe()
+
+        assertTrue(probe.containerValid)
+        assertEquals(WebpStructureType.STATIC, structureTypeOf(probe))
+    }
+
+    @Test
+    fun structureProbe_readsAnExtendedHeaderWithoutAnimationFlagAsStatic() {
+        val body = chunk("VP8X", byteArrayOf(0x10) + ByteArray(9)) + chunk("VP8L", ByteArray(10))
+        val probe = inspectAnimatedWebp(riff(body)).toStructureProbe()
+
+        assertTrue(probe.containerValid)
+        assertTrue(probe.hasVp8x)
+        assertFalse(probe.hasAnimationFlag)
+        assertEquals(WebpStructureType.STATIC, structureTypeOf(probe))
+    }
+
+    @Test
+    fun structureProbe_readsACompleteAnimationAsAnimated() {
+        val probe = inspectAnimatedWebp(riff(validBody(3))).toStructureProbe()
+
+        assertTrue(probe.containerValid)
+        assertTrue(probe.hasVp8x && probe.hasAnimationFlag && probe.hasAnim)
+        assertEquals(3, probe.frameCount)
+        assertEquals(WebpStructureType.ANIMATED, structureTypeOf(probe))
+    }
+
+    @Test
+    fun structureProbe_rejectsTruncatedOrMisdeclaredContainers() {
+        val truncated = "VP8 ".toByteArray() + le32(20) + ByteArray(5)
+        listOf(
+            riff(truncated),
+            riff(staticVp8(), sizeDelta = 2),
+            riff(staticVp8(), magic = "RIFX")
+        ).forEach { bytes ->
+            val probe = inspectAnimatedWebp(bytes).toStructureProbe()
+            assertFalse(probe.containerValid)
+            assertEquals(WebpStructureType.UNKNOWN, structureTypeOf(probe))
+        }
+    }
+
+    @Test
+    fun structureProbe_neverGuessesATypeItCannotDetermine() {
+        listOf(
+            vp8x(),
+            vp8x() + anim() + anmf(),
+            anim() + anmf() + anmf(),
+            vp8x() + anmf() + anmf()
+        ).forEach { body ->
+            val probe = inspectAnimatedWebp(riff(body)).toStructureProbe()
+            assertTrue(probe.containerValid)
+            assertEquals(WebpStructureType.UNKNOWN, structureTypeOf(probe))
+        }
     }
 }

@@ -36,7 +36,7 @@ import com.whatsticker.app.domain.pack.AssignCapturesUseCase
 import com.whatsticker.app.domain.pack.capturesCompatibleWithPack
 import com.whatsticker.app.domain.pack.showGalleryAction
 import com.whatsticker.app.ui.components.PackTypeBadge
-import com.whatsticker.app.util.WhatsAppStickerUtil
+import com.whatsticker.app.ui.components.WhatsAppTransferHost
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -48,6 +48,24 @@ import java.io.File
 fun PackDetailScreen(
     packId: String,
     onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    WhatsAppTransferHost { onAddToWhatsApp ->
+        PackDetailScreenContent(
+            packId = packId,
+            onBack = onBack,
+            onAddToWhatsApp = onAddToWhatsApp,
+            modifier = modifier
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PackDetailScreenContent(
+    packId: String,
+    onBack: () -> Unit,
+    onAddToWhatsApp: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -201,10 +219,7 @@ fun PackDetailScreen(
 
                             // Botón para transferir a WhatsApp
                             Button(
-                                onClick = {
-                                    val (success, message) = WhatsAppStickerUtil.addPackToWhatsApp(context, currentPack)
-                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                                },
+                                onClick = { onAddToWhatsApp(currentPack.pack.id) },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (isValid) WhatsAppGreen else MaterialTheme.colorScheme.outlineVariant,
                                     contentColor = if (isValid) Color.White else MaterialTheme.colorScheme.onSurfaceVariant

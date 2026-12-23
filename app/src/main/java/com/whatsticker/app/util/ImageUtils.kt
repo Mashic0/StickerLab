@@ -4,13 +4,15 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.os.Build
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.min
+
+/** Width and height, in pixels, read from the header of an image. */
+data class ImageDimensions(val width: Int, val height: Int)
 
 object ImageUtils {
 
@@ -187,5 +189,20 @@ object ImageUtils {
      */
     fun loadBitmapFromFile(filePath: String): Bitmap? {
         return BitmapFactory.decodeFile(filePath)
+    }
+
+    /**
+     * Lee el ancho y el alto desde la cabecera de [imageBytes] con el decodificador de imágenes
+     * del sistema. Solo interpreta la cabecera: no decodifica fotogramas ni reserva el bitmap.
+     * Devuelve null si la cabecera no puede leerse.
+     */
+    fun readHeaderDimensions(imageBytes: ByteArray): ImageDimensions? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, bounds)
+        return if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            ImageDimensions(bounds.outWidth, bounds.outHeight)
+        } else {
+            null
+        }
     }
 }

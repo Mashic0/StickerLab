@@ -1,6 +1,5 @@
 package com.whatsticker.app.ui.screens.packs
 
-import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,14 +22,29 @@ import coil.compose.AsyncImage
 import com.whatsticker.app.data.local.WhatStickerDatabase
 import com.whatsticker.app.data.model.PackWithStickers
 import com.whatsticker.app.ui.components.PackTypeBadge
+import com.whatsticker.app.ui.components.WhatsAppTransferHost
 import com.whatsticker.app.ui.theme.WhatsAppGreen
-import com.whatsticker.app.util.WhatsAppStickerUtil
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PacksScreen(
     onNavigateToPackDetail: (packId: String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    WhatsAppTransferHost { onAddToWhatsApp ->
+        PacksScreenContent(
+            onNavigateToPackDetail = onNavigateToPackDetail,
+            onAddToWhatsApp = onAddToWhatsApp,
+            modifier = modifier
+        )
+    }
+}
+
+@Composable
+private fun PacksScreenContent(
+    onNavigateToPackDetail: (packId: String) -> Unit,
+    onAddToWhatsApp: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -85,10 +99,7 @@ fun PacksScreen(
                     PackItemCard(
                         packWithStickers = packWithStickers,
                         onCardClick = { onNavigateToPackDetail(packWithStickers.pack.id) },
-                        onAddToWhatsApp = {
-                            val (success, message) = WhatsAppStickerUtil.addPackToWhatsApp(context, packWithStickers)
-                            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                        }
+                        onAddToWhatsApp = { onAddToWhatsApp(packWithStickers.pack.id) }
                     )
                 }
             }

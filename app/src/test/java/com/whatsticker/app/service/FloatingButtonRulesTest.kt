@@ -195,11 +195,40 @@ class FloatingButtonRulesTest {
 
         assertFalse(available.showLoader)
         assertTrue(available.showCameraIcon)
+        assertFalse(available.showPauseIcon)
         assertTrue(available.canInitiateCapture)
         assertFalse(recording.showLoader)
-        assertTrue(recording.showCameraIcon)
+        assertFalse(recording.showCameraIcon)
+        assertTrue(recording.showPauseIcon)
         assertTrue(recording.canStopRecording)
         assertFalse(recording.allowDiscardZone)
+    }
+
+    @Test
+    fun pauseIconOnlyShowsWhileGifIsRecording() {
+        FloatingButtonState.values().forEach { state ->
+            assertEquals(
+                state.name,
+                state == FloatingButtonState.GifRecording,
+                resolveFloatingButtonPresentation(state).showPauseIcon
+            )
+        }
+    }
+
+    @Test
+    fun recordingButtonAnnouncesThatItStopsTheRecording() {
+        assertEquals(
+            "Detener grabación",
+            floatingButtonContentDescription(FloatingButtonState.GifRecording)
+        )
+    }
+
+    @Test
+    fun buttonDescriptionOutsideRecordingStaysUnchanged() {
+        assertEquals("Guardando…", floatingButtonContentDescription(FloatingButtonState.GifFinishing))
+        FloatingButtonState.values()
+            .filter { it != FloatingButtonState.GifRecording && it != FloatingButtonState.GifFinishing }
+            .forEach { assertEquals(it.name, "Capturar pantalla", floatingButtonContentDescription(it)) }
     }
 
     @Test

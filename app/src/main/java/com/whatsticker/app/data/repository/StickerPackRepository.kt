@@ -8,6 +8,11 @@ import com.whatsticker.app.data.model.PackWithStickers
 import com.whatsticker.app.data.model.StickerPack
 import com.whatsticker.app.domain.pack.PackType
 import com.whatsticker.app.domain.pack.canAssignAllToPack
+import com.whatsticker.app.domain.whatsapp.PackExportAssessment
+import com.whatsticker.app.domain.whatsapp.PackExportGateway
+import com.whatsticker.app.domain.whatsapp.StickerAssetInspector
+import com.whatsticker.app.domain.whatsapp.assessPackForExport
+import com.whatsticker.app.util.AndroidStickerAssetInspector
 import com.whatsticker.app.util.ImageUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -17,10 +22,15 @@ import java.io.File
 /** Thrown when the requested captures/pack are missing or incompatible; nothing is modified. */
 class PackOperationRejectedException(message: String) : IllegalStateException(message)
 
+/**
+ * Packs, captures and their files. [assetInspector] reads the files when a pack is evaluated for
+ * WhatsApp and can be replaced, for example in tests.
+ */
 class StickerPackRepository(
     private val context: Context,
-    private val db: WhatStickerDatabase
-) {
+    private val db: WhatStickerDatabase,
+    private val assetInspector: StickerAssetInspector = AndroidStickerAssetInspector()
+) : PackExportGateway {
     private val dao get() = db.stickerDao()
 
     fun observeUnassignedStickers(): Flow<List<CapturedSticker>> = dao.getUnassignedStickers()
@@ -138,6 +148,18 @@ class StickerPackRepository(
         }
         canvas.drawCircle(48f, 48f, 44f, paint)
         return ImageUtils.createTrayIcon(context, bitmap, packId)
+    }
+
+    // --- Export to WhatsApp (spec 009) ---
+
+    /** RF-1: reloads the pack and evaluates its current data and files; null when it no longer exists. */
+    override suspend fun assessPack(packId: String): PackExportAssessment? = withContext(Dispatchers.IO) {
+        dao.getPackWithStickersSync(packId)?.let { assessPackForExport(it, assetInspector::inspect) }
+    }
+
+    /** Current evaluation of every pack, each one read again from storage. */
+    override suspend fun assessAllPacks(): List<PackExportAssessment> = withContext(Dispatchers.IO) {
+        dao.getAllPacksWithStickersSync().map { assessPackForExport(it, assetInspector::inspect) }
     }
 
     companion object {

@@ -1,42 +1,32 @@
 package com.whatsticker.app.util
 
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.widget.Toast
-import com.whatsticker.app.data.model.PackWithStickers
 import com.whatsticker.app.data.provider.StickerContentProvider
-import com.whatsticker.app.domain.pack.transferTypeError
+import com.whatsticker.app.domain.whatsapp.ACTION_ENABLE_STICKER_PACK
+import com.whatsticker.app.domain.whatsapp.EXTRA_STICKER_PACK_AUTHORITY
+import com.whatsticker.app.domain.whatsapp.EXTRA_STICKER_PACK_ID
+import com.whatsticker.app.domain.whatsapp.EXTRA_STICKER_PACK_NAME
+import com.whatsticker.app.domain.whatsapp.TargetProbe
+import com.whatsticker.app.domain.whatsapp.WhatsAppTarget
+import com.whatsticker.app.domain.whatsapp.WhatsAppTargetGateway
 
-object WhatsAppStickerUtil {
+/**
+ * [WhatsAppTargetGateway] adapter that probes the device: installation of each target package and
+ * resolution of the official activity directed explicitly at that package.
+ */
+class ContextWhatsAppTargetGateway(private val context: Context) : WhatsAppTargetGateway {
 
-    const val EXTRA_STICKER_PACK_ID = "sticker_pack_id"
-    const val EXTRA_STICKER_PACK_AUTHORITY = "sticker_pack_authority"
-    const val EXTRA_STICKER_PACK_NAME = "sticker_pack_name"
-
-    const val ACTION_ENABLE_STICKER_PACK = "com.whatsapp.intent.action.ENABLE_STICKER_PACK"
-    const val WHATSAPP_PACKAGE = "com.whatsapp"
-    const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
-
-    /**
-     * Verifica si WhatsApp estándar está instalado en el dispositivo.
-     */
-    fun isWhatsAppInstalled(context: Context): Boolean {
-        return isPackageInstalled(context, WHATSAPP_PACKAGE)
-    }
-
-    /**
-     * Verifica si WhatsApp Business está instalado.
-     */
-    fun isWhatsAppBusinessInstalled(context: Context): Boolean {
-        return isPackageInstalled(context, WHATSAPP_BUSINESS_PACKAGE)
+    override fun probeTargets(): List<TargetProbe> = WhatsAppTarget.entries.map { target ->
+        val installed = isPackageInstalled(context, target.packageName)
+        val resolvedPackageName = resolveOfficialActivityPackage(context, target)
+        TargetProbe(target, installed, resolvedPackageName != null, resolvedPackageName)
     }
 
     private fun isPackageInstalled(context: Context, packageName: String): Boolean {
         return try {
-            val pm = context.packageManager
-            pm.getPackageInfo(packageName, PackageManager.GET_ACTIVITIES)
+            context.packageManager.getPackageInfo(packageName, PackageManager.GET_ACTIVITIES)
             true
         } catch (e: Exception) {
             false
@@ -44,46 +34,41 @@ object WhatsAppStickerUtil {
     }
 
     /**
-     * Inicia el proceso para agregar el paquete de stickers a WhatsApp.
-     * Retorna un par (éxito: Boolean, mensaje: String).
+     * RF-13: the official action, directed explicitly at [target]'s package, must resolve an
+     * activity whose package is the target itself.
      */
-    fun addPackToWhatsApp(context: Context, packWithStickers: PackWithStickers): Pair<Boolean, String> {
-        val stickers = packWithStickers.stickers
-        if (stickers.size < 3) {
-            return Pair(false, "WhatsApp requiere al menos 3 stickers por paquete (actualmente tiene ${stickers.size}).")
+    private fun resolveOfficialActivityPackage(context: Context, target: WhatsAppTarget): String? {
+        val intent = Intent(ACTION_ENABLE_STICKER_PACK).setPackage(target.packageName)
+        val resolveInfo = try {
+            context.packageManager.resolveActivity(intent, 0)
+        } catch (_: Exception) {
+            null
         }
-        if (stickers.size > 30) {
-            return Pair(false, "WhatsApp permite un máximo de 30 stickers por paquete (actualmente tiene ${stickers.size}).")
+        val activityInfo = resolveInfo?.activityInfo
+        return if (activityInfo != null && activityInfo.packageName == target.packageName) {
+            activityInfo.packageName
+        } else {
+            null
         }
+    }
+}
 
-        transferTypeError(packWithStickers.pack, stickers)?.let { return Pair(false, it) }
+/**
+ * Creates the explicit launch intents for a target and a pack. It never opens an activity nor
+ * shows a message.
+ */
+object WhatsAppStickerUtil {
 
-        val targetPackage = when {
-            isWhatsAppInstalled(context) -> WHATSAPP_PACKAGE
-            isWhatsAppBusinessInstalled(context) -> WHATSAPP_BUSINESS_PACKAGE
-            else -> null
-        }
-
-        if (targetPackage == null) {
-            return Pair(false, "WhatsApp o WhatsApp Business no están instalados en este dispositivo.")
-        }
-
-        val intent = Intent().apply {
-            action = ACTION_ENABLE_STICKER_PACK
-            putExtra(EXTRA_STICKER_PACK_ID, packWithStickers.pack.id)
+    /**
+     * Creates the explicit intent that asks the target app to add the pack: official action,
+     * directed exclusively at [target]'s package, with the pack id, authority and name extras.
+     */
+    fun createLaunchIntent(target: WhatsAppTarget, packId: String, packName: String): Intent {
+        return Intent(ACTION_ENABLE_STICKER_PACK).apply {
+            setPackage(target.packageName)
+            putExtra(EXTRA_STICKER_PACK_ID, packId)
             putExtra(EXTRA_STICKER_PACK_AUTHORITY, StickerContentProvider.AUTHORITY)
-            putExtra(EXTRA_STICKER_PACK_NAME, packWithStickers.pack.name)
-            setPackage(targetPackage)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-
-        return try {
-            context.startActivity(intent)
-            Pair(true, "Enviando paquete a WhatsApp...")
-        } catch (e: ActivityNotFoundException) {
-            Pair(false, "No se pudo abrir WhatsApp para agregar el paquete: ${e.localizedMessage}")
-        } catch (e: Exception) {
-            Pair(false, "Error al transferir: ${e.localizedMessage}")
+            putExtra(EXTRA_STICKER_PACK_NAME, packName)
         }
     }
 }

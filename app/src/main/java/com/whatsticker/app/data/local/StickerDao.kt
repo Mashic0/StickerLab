@@ -31,6 +31,11 @@ interface StickerDao {
     @Query("SELECT * FROM sticker_packs ORDER BY createdAt DESC")
     fun getAllPacksWithStickers(): Flow<List<PackWithStickers>>
 
+    /** Same packs as [getAllPacksWithStickers], read once with their stickers. */
+    @Transaction
+    @Query("SELECT * FROM sticker_packs ORDER BY createdAt DESC")
+    suspend fun getAllPacksWithStickersSync(): List<PackWithStickers>
+
     @Transaction
     @Query("SELECT * FROM sticker_packs WHERE id = :packId LIMIT 1")
     fun getPackWithStickers(packId: String): Flow<PackWithStickers?>

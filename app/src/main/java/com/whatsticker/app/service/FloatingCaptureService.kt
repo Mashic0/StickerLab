@@ -515,11 +515,11 @@ class FloatingCaptureService : Service() {
     private fun applyFloatingButtonPresentation(state: FloatingButtonState) {
         val presentation = resolveFloatingButtonPresentation(state)
         floatingButtonIconView?.setImageResource(
-            if (presentation.showCameraIcon) android.R.drawable.ic_menu_camera else 0
+            if (presentation.showCameraIcon) android.R.drawable.ic_menu_camera else
+                if (presentation.showPauseIcon) android.R.drawable.ic_media_pause else 0
         )
         floatingButtonLoaderView?.visibility = if (presentation.showLoader) View.VISIBLE else View.GONE
-        floatingButtonView?.contentDescription =
-            if (presentation.showLoader) "Guardando…" else "Capturar pantalla"
+        floatingButtonView?.contentDescription = floatingButtonContentDescription(state)
     }
 
     /** Maps the service flags to the single availability state used by the discard zone. */

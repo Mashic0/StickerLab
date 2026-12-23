@@ -21,6 +21,7 @@ enum class FloatingButtonState {
 data class FloatingButtonPresentation(
     val showLoader: Boolean,
     val showCameraIcon: Boolean,
+    val showPauseIcon: Boolean,
     val canInitiateCapture: Boolean,
     val canStopRecording: Boolean,
     val allowDrag: Boolean,
@@ -52,6 +53,7 @@ fun resolveFloatingButtonPresentation(state: FloatingButtonState): FloatingButto
         FloatingButtonState.GifFinishing -> FloatingButtonPresentation(
             showLoader = true,
             showCameraIcon = false,
+            showPauseIcon = false,
             canInitiateCapture = false,
             canStopRecording = false,
             allowDrag = true,
@@ -59,7 +61,8 @@ fun resolveFloatingButtonPresentation(state: FloatingButtonState): FloatingButto
         )
         FloatingButtonState.GifRecording -> FloatingButtonPresentation(
             showLoader = false,
-            showCameraIcon = true,
+            showCameraIcon = false,
+            showPauseIcon = true,
             canInitiateCapture = false,
             canStopRecording = true,
             allowDrag = true,
@@ -68,6 +71,7 @@ fun resolveFloatingButtonPresentation(state: FloatingButtonState): FloatingButto
         FloatingButtonState.Available -> FloatingButtonPresentation(
             showLoader = false,
             showCameraIcon = true,
+            showPauseIcon = false,
             canInitiateCapture = true,
             canStopRecording = false,
             allowDrag = true,
@@ -79,12 +83,23 @@ fun resolveFloatingButtonPresentation(state: FloatingButtonState): FloatingButto
         FloatingButtonState.Removed -> FloatingButtonPresentation(
             showLoader = false,
             showCameraIcon = state != FloatingButtonState.Removed,
+            showPauseIcon = false,
             canInitiateCapture = false,
             canStopRecording = false,
             allowDrag = false,
             allowDiscardZone = false
         )
     }
+
+/**
+ * Accessible announcement of the floating button. The pause icon is only visual, so the
+ * description names the action a tap performs while a GIF is being recorded.
+ */
+fun floatingButtonContentDescription(state: FloatingButtonState): String = when (state) {
+    FloatingButtonState.GifFinishing -> "Guardando…"
+    FloatingButtonState.GifRecording -> "Detener grabación"
+    else -> "Capturar pantalla"
+}
 
 fun canTransitionFloatingButtonState(
     from: FloatingButtonState,
