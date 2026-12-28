@@ -12,19 +12,19 @@ import com.whatsticker.app.data.model.StickerPack
     version = 1,
     exportSchema = false
 )
-abstract class WhatStickerDatabase : RoomDatabase() {
+abstract class StickerLabDatabase : RoomDatabase() {
     abstract fun stickerDao(): StickerDao
 
     companion object {
         @Volatile
-        private var INSTANCE: WhatStickerDatabase? = null
+        private var INSTANCE: StickerLabDatabase? = null
 
-        fun getInstance(context: Context): WhatStickerDatabase {
+        fun getInstance(context: Context): StickerLabDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
-                    WhatStickerDatabase::class.java,
-                    "whatsticker_db"
+                    StickerLabDatabase::class.java,
+                    "stickerlab_db"
                 ).fallbackToDestructiveMigration().build()
                 INSTANCE = instance
                 instance

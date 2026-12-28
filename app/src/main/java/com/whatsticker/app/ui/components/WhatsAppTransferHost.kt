@@ -3,14 +3,24 @@ package com.whatsticker.app.ui.components
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.whatsticker.app.domain.whatsapp.TransferUiState
 import com.whatsticker.app.ui.screens.packs.WhatsAppTransferViewModel
@@ -71,14 +81,37 @@ fun WhatsAppTransferHost(
     if (choosingTarget != null) {
         AlertDialog(
             onDismissRequest = { viewModel.onDialogCancelled() },
-            title = { Text("Elige dónde añadir el paquete") },
-            confirmButton = {
-                choosingTarget.targets.forEach { target ->
-                    TextButton(onClick = { viewModel.onTargetChosen(target) }) {
-                        Text(target.displayName)
+            title = {
+                Text(text = "Elige dónde añadir el paquete", style = MaterialTheme.typography.titleLarge)
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    choosingTarget.targets.forEach { target ->
+                        Surface(
+                            onClick = { viewModel.onTargetChosen(target) },
+                            shape = MaterialTheme.shapes.medium,
+                            tonalElevation = 2.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = target.displayName,
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                            }
+                        }
                     }
                 }
             },
+            confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { viewModel.onDialogCancelled() }) {
                     Text("Cancelar")

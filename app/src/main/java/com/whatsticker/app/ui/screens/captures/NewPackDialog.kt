@@ -22,7 +22,7 @@ fun NewPackDialog(
     var chosenType by remember { mutableStateOf<PackType?>(null) }
     val finalType = resolveCreationType(sourceCaptures, chosenType)
     var packName by remember { mutableStateOf("") }
-    var publisherName by remember { mutableStateOf("WhatSticker User") }
+    var publisherName by remember { mutableStateOf("StickerLab User") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(

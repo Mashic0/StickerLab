@@ -6,7 +6,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.app.AlertDialog
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -33,11 +32,17 @@ import android.widget.Toast
 import android.graphics.drawable.AnimatedImageDrawable
 import android.widget.ProgressBar
 import androidx.annotation.RequiresApi
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
 import androidx.core.app.NotificationCompat
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.whatsticker.app.util.inspectAnimatedWebp
 import com.whatsticker.app.MainActivity
 import com.whatsticker.app.R
-import com.whatsticker.app.data.local.WhatStickerDatabase
+import com.whatsticker.app.data.local.StickerLabDatabase
+import com.whatsticker.app.data.local.UserSettings
 import com.whatsticker.app.data.model.CapturedSticker
 import com.whatsticker.app.util.ANIMATED_WEBP_TIME_BUDGET_MS
 import com.whatsticker.app.util.AnimatedWebpEncoder
@@ -45,6 +50,9 @@ import com.whatsticker.app.util.AureusAppsAnimatedWebpWriter
 import com.whatsticker.app.util.ImageUtils
 import com.whatsticker.app.util.OptimizedWebpEncodingResult
 import com.whatsticker.app.util.optimizedEncodingFailureMessage
+import com.whatsticker.app.ui.components.CaptureTypeSelectionOverlay
+import com.whatsticker.app.ui.theme.StickerLabTheme
+import com.whatsticker.app.data.local.PreferencesRepository
 import java.io.File
 import java.util.Collections
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,7 +62,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -62,6 +72,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlin.getValue
 
 private data class RecordedGifFrame(
     val bytes: ByteArray,
@@ -103,7 +114,8 @@ class FloatingCaptureService : Service() {
     private var cropOverlayView: View? = null
     private var discardZoneView: FloatingDiscardZoneView? = null
     private var discardZoneBounds: IntRect? = null
-    private var typeSelectionDialog: AlertDialog? = null
+    private var typeSelectionOverlayView: View? = null
+    private var typeSelectionLifecycle: OverlayLifecycleOwner? = null
     private var pendingSession: CaptureSession? = null
     private var pendingCaptureType: CaptureType? = null
     private var isSessionUiActive = false
@@ -148,12 +160,20 @@ class FloatingCaptureService : Service() {
     private val serviceScope = CoroutineScope(Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private val preferencesRepository by lazy { PreferencesRepository(this) }
+    private val userSettingsState = MutableStateFlow(UserSettings())
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         createNotificationChannel()
+        serviceScope.launch {
+            preferencesRepository.userSettingsFlow.collect { settings ->
+                userSettingsState.value = settings
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -217,7 +237,7 @@ class FloatingCaptureService : Service() {
         )
 
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("WhatSticker Capturador Activo")
+            .setContentTitle("StickerLab Capturador Activo")
             .setContentText("Pulsa la burbuja flotante para recortar stickers en pantalla")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setContentIntent(openPendingIntent)
@@ -278,6 +298,7 @@ class FloatingCaptureService : Service() {
     private fun resetSessionState() {
         removeGifRecordingIndicator()
         removeDiscardZone()
+        removeTypeSelectionOverlay()
         releaseProjectionResources()
         revertToSpecialUse()
         pendingCaptureType = null
@@ -340,7 +361,7 @@ class FloatingCaptureService : Service() {
 
         imageReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 2)
         virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "WhatStickerCapture",
+            "StickerLabCapture",
             screenWidth,
             screenHeight,
             screenDensity,
@@ -683,35 +704,76 @@ class FloatingCaptureService : Service() {
     }
 
     private fun showCaptureTypeSelectionDialog() {
-        if (typeSelectionDialog?.isShowing == true) return
+        if (typeSelectionOverlayView != null) return
 
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Iniciar captura")
-            .setMessage("Selecciona el tipo de captura")
-            .setCancelable(true)
-            .setNegativeButton("Cancelar") { _, _
-                -> cancelPendingSession("Captura cancelada") }
-            .setNeutralButton("Imagen estática") { _, _ ->
-                requestScreenCaptureAuthorization(CaptureType.STATIC)
-            }
-            .setPositiveButton("GIF en movimiento") { _, _ ->
-                requestScreenCaptureAuthorization(CaptureType.GIF)
-            }
-            .create()
+        val lifecycleOwner = OverlayLifecycleOwner().apply { attachAndResume() }
 
-        dialog.setOnCancelListener {
-            cancelPendingSession("Captura cancelada")
+        val composeView = ComposeView(this).apply {
+            setViewTreeLifecycleOwner(lifecycleOwner)
+            setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+            setContent {
+                val settings by userSettingsState.collectAsState()
+                StickerLabTheme(
+                    themeMode = settings.themeMode,
+                    colorAccent = settings.colorAccent
+                ) {
+                    CaptureTypeSelectionOverlay(
+                        onStaticImage = {
+                            dismissCaptureTypeSelectionDialog(notifyCancel = false)
+                            requestScreenCaptureAuthorization(CaptureType.STATIC)
+                        },
+                        onMovingGif = {
+                            dismissCaptureTypeSelectionDialog(notifyCancel = false)
+                            requestScreenCaptureAuthorization(CaptureType.GIF)
+                        },
+                        onCancel = {
+                            dismissCaptureTypeSelectionDialog(notifyCancel = true)
+                        }
+                    )
+                }
+            }
         }
 
-        val dialogWindowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
-        dialog.window?.setType(dialogWindowType)
-        dialog.show()
-        typeSelectionDialog = dialog
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+
+        typeSelectionLifecycle = lifecycleOwner
+        typeSelectionOverlayView = composeView
+        windowManager.addView(composeView, params)
+    }
+
+    /**
+     * Idempotent: removes the type selection overlay view and destroys its lifecycle owner.
+     * Safe to call when the overlay was already removed.
+     */
+    private fun removeTypeSelectionOverlay() {
+        val view = typeSelectionOverlayView
+        val lifecycle = typeSelectionLifecycle
+        typeSelectionOverlayView = null
+        typeSelectionLifecycle = null
+        if (view != null) {
+            runCatching { windowManager.removeView(view) }
+        }
+        lifecycle?.destroy()
+    }
+
+    private fun dismissCaptureTypeSelectionDialog(notifyCancel: Boolean) {
+        removeTypeSelectionOverlay()
+        if (notifyCancel) {
+            cancelPendingSession("Captura cancelada")
+        }
     }
 
     private fun captureScreenBitmap(onResult: (Bitmap?) -> Unit) {
@@ -876,8 +938,7 @@ class FloatingCaptureService : Service() {
         pendingCaptureType = null
         isAuthorizationPending = false
         removeCropOverlay()
-        typeSelectionDialog?.dismiss()
-        typeSelectionDialog = null
+        removeTypeSelectionOverlay()
         isSessionUiActive = false
         floatingButtonView?.visibility = View.VISIBLE
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -887,8 +948,7 @@ class FloatingCaptureService : Service() {
         if (isAuthorizationPending) return
 
         removeDiscardZone()
-        typeSelectionDialog?.dismiss()
-        typeSelectionDialog = null
+        removeTypeSelectionOverlay()
         pendingCaptureType = type
         isAuthorizationPending = true
         val requestIntent = Intent(this, CaptureRequestActivity::class.java).apply {
@@ -1524,7 +1584,7 @@ class FloatingCaptureService : Service() {
                 }
 
                 currentCoroutineContext().ensureActive()
-                val db = WhatStickerDatabase.getInstance(this@FloatingCaptureService)
+                val db = StickerLabDatabase.getInstance(this@FloatingCaptureService)
                 insertedStickerId = db.stickerDao().insertSticker(
                     CapturedSticker(
                         filePath = finalFile.absolutePath,
@@ -1536,7 +1596,7 @@ class FloatingCaptureService : Service() {
                     )
                 )
                 currentCoroutineContext().ensureActive()
-                cleanupAfterGif("¡GIF capturado y guardado en WhatSticker!")
+                cleanupAfterGif("¡GIF capturado y guardado en StickerLab!")
             }
         } catch (_: TimeoutCancellationException) {
             rollbackGifSave(savedFile, insertedStickerId)
@@ -1556,7 +1616,7 @@ class FloatingCaptureService : Service() {
         withContext(NonCancellable) {
             insertedStickerId?.let { stickerId ->
                 try {
-                    WhatStickerDatabase.getInstance(this@FloatingCaptureService)
+                    StickerLabDatabase.getInstance(this@FloatingCaptureService)
                         .stickerDao()
                         .deleteStickerById(stickerId)
                 } catch (e: Exception) {
@@ -1663,7 +1723,7 @@ class FloatingCaptureService : Service() {
                     "captured"
                 )
 
-                val db = WhatStickerDatabase.getInstance(this@FloatingCaptureService)
+                val db = StickerLabDatabase.getInstance(this@FloatingCaptureService)
                 val sticker = CapturedSticker(
                     filePath = savedFile.absolutePath,
                     originalWidth = croppedBitmap.width,
@@ -1677,7 +1737,7 @@ class FloatingCaptureService : Service() {
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         this@FloatingCaptureService,
-                        "¡Sticker capturado y guardado en WhatSticker!",
+                        "¡Sticker capturado y guardado en StickerLab!",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -1724,6 +1784,7 @@ class FloatingCaptureService : Service() {
 
         recordingJob?.cancel()
         recordingJob = null
+        serviceScope.cancel()
         isRecording = false
         recordingStopState = RecordingStopState.Idle
         recordingCloseReason = null
@@ -1734,8 +1795,7 @@ class FloatingCaptureService : Service() {
         pendingCaptureType = null
         isSessionUiActive = false
         recordingFrames.clear()
-        typeSelectionDialog?.dismiss()
-        typeSelectionDialog = null
+        removeTypeSelectionOverlay()
 
         releaseProjectionResources()
     }

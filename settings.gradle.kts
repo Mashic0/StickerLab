@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "WhatSticker"
+rootProject.name = "StickerLab"
 include(":app")

@@ -38,11 +38,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.whatsticker.app.data.local.WhatStickerDatabase
+import com.whatsticker.app.data.local.StickerLabDatabase
 import com.whatsticker.app.data.model.CapturedSticker
 import com.whatsticker.app.data.model.PackWithStickers
 import com.whatsticker.app.data.model.StickerPack
 import com.whatsticker.app.service.FloatingCaptureService
+import com.whatsticker.app.ui.theme.StickerLabTheme
 import com.whatsticker.app.util.ImageUtils
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -60,7 +61,7 @@ fun CapturesScreen(
     val context = LocalContext.current
     val isFloatingRunning by FloatingCaptureService.isRunning.collectAsState()
     val scope = rememberCoroutineScope()
-    val db = remember { WhatStickerDatabase.getInstance(context) }
+    val db = remember { StickerLabDatabase.getInstance(context) }
 
     val viewModel: CapturesViewModel = viewModel(
         factory = CapturesViewModel.Factory(StickerPackRepository.getInstance(context))
@@ -371,34 +372,34 @@ fun CapturesScreen(
 
     // Diálogo para crear nuevo paquete
     if (showNewPackDialog) {
-        NewPackDialog(
-            sourceCaptures = newPackSources,
-            onDismiss = {
-                showNewPackDialog = false
-                // Cancelling from "+ Crear Nuevo" returns to the assign dialog; nothing is created or assigned
-                if (newPackFromAssign) showAssignDialog = true
-                newPackFromAssign = false
-            },
-            onConfirm = { name, publisher, type ->
-                scope.launch {
-                    when (val result = viewModel.createPack(name, publisher, newPackSources, type)) {
-                        is CreatePackResult.Success -> {
-                            showNewPackDialog = false
-                            newPackFromAssign = false
-                            stickerToAssign = null
-                            Toast.makeText(context, "¡Paquete '$name' creado!", Toast.LENGTH_SHORT).show()
-                            onNavigateToPack(result.packId)
+            NewPackDialog(
+                sourceCaptures = newPackSources,
+                onDismiss = {
+                    showNewPackDialog = false
+                    // Cancelling from "+ Crear Nuevo" returns to the assign dialog; nothing is created or assigned
+                    if (newPackFromAssign) showAssignDialog = true
+                    newPackFromAssign = false
+                },
+                onConfirm = { name, publisher, type ->
+                    scope.launch {
+                        when (val result = viewModel.createPack(name, publisher, newPackSources, type)) {
+                            is CreatePackResult.Success -> {
+                                showNewPackDialog = false
+                                newPackFromAssign = false
+                                stickerToAssign = null
+                                Toast.makeText(context, "¡Paquete '$name' creado!", Toast.LENGTH_SHORT).show()
+                                onNavigateToPack(result.packId)
+                            }
+                            is CreatePackResult.InvalidInput -> Toast.makeText(
+                                context, "Revisa el tipo, el nombre y el autor del paquete", Toast.LENGTH_SHORT
+                            ).show()
+                            is CreatePackResult.Failure -> Toast.makeText(
+                                context, "No se pudo crear el paquete. Inténtalo de nuevo", Toast.LENGTH_SHORT
+                            ).show()
                         }
-                        is CreatePackResult.InvalidInput -> Toast.makeText(
-                            context, "Revisa el tipo, el nombre y el autor del paquete", Toast.LENGTH_SHORT
-                        ).show()
-                        is CreatePackResult.Failure -> Toast.makeText(
-                            context, "No se pudo crear el paquete. Inténtalo de nuevo", Toast.LENGTH_SHORT
-                        ).show()
                     }
                 }
-            }
-        )
+            )
     }
 
     // Diálogo para asignar a paquete existente

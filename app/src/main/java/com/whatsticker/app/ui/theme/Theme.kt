@@ -38,7 +38,7 @@ private fun getDarkScheme(primaryColor: Color): ColorScheme {
 }
 
 @Composable
-fun WhatStickerTheme(
+fun StickerLabTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     colorAccent: ColorAccent = ColorAccent.WHATSAPP_GREEN,
     content: @Composable () -> Unit

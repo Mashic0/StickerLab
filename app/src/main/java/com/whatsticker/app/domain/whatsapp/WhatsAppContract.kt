@@ -1,7 +1,7 @@
 package com.whatsticker.app.domain.whatsapp
 
 /**
- * The contract between WhatSticker and WhatsApp (spec 009): authority, action, target packages,
+ * The contract between StickerLab and WhatsApp (spec 009): authority, action, target packages,
  * the values of the launch intent, and the provider paths, columns, rows and asset resolution.
  * Everything here is pure: the provider and the intent adapter turn these values into cursors,
  * intents and files, and nothing opens or reads a file in this file.

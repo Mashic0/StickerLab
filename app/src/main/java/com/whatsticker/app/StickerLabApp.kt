@@ -4,15 +4,15 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
-import com.whatsticker.app.data.local.WhatStickerDatabase
+import com.whatsticker.app.data.local.StickerLabDatabase
 import com.whatsticker.app.service.FloatingCaptureService
 
-class WhatStickerApp : Application() {
+class StickerLabApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
         // Inicializar Room DB
-        WhatStickerDatabase.getInstance(this)
+        StickerLabDatabase.getInstance(this)
         // Crear canal de notificación para el servicio flotante
         createNotificationChannel()
     }

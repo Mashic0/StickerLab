@@ -19,7 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.whatsticker.app.data.local.WhatStickerDatabase
+import com.whatsticker.app.data.local.StickerLabDatabase
 import com.whatsticker.app.data.model.PackWithStickers
 import com.whatsticker.app.ui.components.PackTypeBadge
 import com.whatsticker.app.ui.components.WhatsAppTransferHost
@@ -48,7 +48,7 @@ private fun PacksScreenContent(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val db = remember { WhatStickerDatabase.getInstance(context) }
+    val db = remember { StickerLabDatabase.getInstance(context) }
     val packsWithStickers by db.stickerDao().getAllPacksWithStickers().collectAsState(initial = emptyList())
 
     Scaffold(

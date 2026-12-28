@@ -26,7 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.whatsticker.app.data.local.WhatStickerDatabase
+import com.whatsticker.app.data.local.StickerLabDatabase
 import com.whatsticker.app.data.model.CapturedSticker
 import com.whatsticker.app.ui.components.AnimatedStickerPreview
 import com.whatsticker.app.ui.components.AnimatedStickerThumbnail
@@ -70,7 +70,7 @@ private fun PackDetailScreenContent(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val db = remember { WhatStickerDatabase.getInstance(context) }
+    val db = remember { StickerLabDatabase.getInstance(context) }
 
     val repository = remember { StickerPackRepository.getInstance(context) }
     val assignCaptures = remember { AssignCapturesUseCase(repository) }

@@ -9,7 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** RF-5 to RF-12: the contract WhatSticker offers to WhatsApp through its content provider. */
+/** RF-5 to RF-12: the contract StickerLab offers to WhatsApp through its content provider. */
 class WhatsAppContractTest {
 
     private val stickersDir = "/data/user/0/com.whatsticker.app/files/stickers"

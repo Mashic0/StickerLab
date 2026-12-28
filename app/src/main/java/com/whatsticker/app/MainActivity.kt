@@ -44,7 +44,7 @@ import com.whatsticker.app.ui.screens.captures.CapturesScreen
 import com.whatsticker.app.ui.screens.packs.PackDetailScreen
 import com.whatsticker.app.ui.screens.packs.PacksScreen
 import com.whatsticker.app.ui.screens.settings.SettingsScreen
-import com.whatsticker.app.ui.theme.WhatStickerTheme
+import com.whatsticker.app.ui.theme.StickerLabTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -139,7 +139,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            WhatStickerTheme(
+            StickerLabTheme(
                 themeMode = userSettings.themeMode,
                 colorAccent = userSettings.colorAccent
             ) {
@@ -162,7 +162,7 @@ class MainActivity : ComponentActivity() {
                             TopAppBar(
                                 title = {
                                     Text(
-                                        text = "WhatSticker",
+                                        text = "StickerLab",
                                         style = MaterialTheme.typography.titleLarge
                                     )
                                 },
@@ -196,10 +196,6 @@ class MainActivity : ComponentActivity() {
                                 bottomScreens.forEach { screen ->
                                     val selected = currentRoute == screen.route
                                     NavigationBarItem(
-                                        icon = {
-                                            screen.icon?.let { Icon(it, contentDescription = screen.title) }
-                                        },
-                                        label = { Text(screen.title) },
                                         selected = selected,
                                         onClick = {
                                             if (currentRoute != screen.route) {
@@ -211,7 +207,11 @@ class MainActivity : ComponentActivity() {
                                                     restoreState = true
                                                 }
                                             }
-                                        }
+                                        },
+                                        icon = {
+                                            screen.icon?.let { Icon(it, contentDescription = screen.title) }
+                                        },
+                                        label = { Text(screen.title) }
                                     )
                                 }
                             }

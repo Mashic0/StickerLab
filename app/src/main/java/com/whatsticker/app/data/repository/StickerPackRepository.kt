@@ -2,7 +2,7 @@ package com.whatsticker.app.data.repository
 
 import android.content.Context
 import androidx.room.withTransaction
-import com.whatsticker.app.data.local.WhatStickerDatabase
+import com.whatsticker.app.data.local.StickerLabDatabase
 import com.whatsticker.app.data.model.CapturedSticker
 import com.whatsticker.app.data.model.PackWithStickers
 import com.whatsticker.app.data.model.StickerPack
@@ -28,7 +28,7 @@ class PackOperationRejectedException(message: String) : IllegalStateException(me
  */
 class StickerPackRepository(
     private val context: Context,
-    private val db: WhatStickerDatabase,
+    private val db: StickerLabDatabase,
     private val assetInspector: StickerAssetInspector = AndroidStickerAssetInspector()
 ) : PackExportGateway {
     private val dao get() = db.stickerDao()
@@ -170,7 +170,7 @@ class StickerPackRepository(
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: StickerPackRepository(
                     context.applicationContext,
-                    WhatStickerDatabase.getInstance(context)
+                    StickerLabDatabase.getInstance(context)
                 ).also { INSTANCE = it }
             }
     }

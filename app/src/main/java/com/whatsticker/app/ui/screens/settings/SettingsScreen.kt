@@ -181,7 +181,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "WhatSticker no requiere registro, no recopila correos electrónicos ni contraseñas. Todas tus capturas de pantalla y stickers se procesan y almacenan únicamente dentro de tu dispositivo.",
+                        text = "StickerLab no requiere registro, no recopila correos electrónicos ni contraseñas. Todas tus capturas de pantalla y stickers se procesan y almacenan únicamente dentro de tu dispositivo.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -200,7 +200,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "WhatSticker",
+                                text = "StickerLab",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -258,7 +258,7 @@ fun SettingsScreen(
                     OutlinedButton(
                         onClick = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val clip = ClipData.newPlainText("Donación WhatSticker", "gracias_por_apoyar_whatsticker")
+                            val clip = ClipData.newPlainText("Donación StickerLab", "gracias_por_apoyar_stickerlab")
                             clipboard.setPrimaryClip(clip)
                             Toast.makeText(context, "¡Información copiada al portapapeles!", Toast.LENGTH_SHORT).show()
                         },
