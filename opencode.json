@@ -1,0 +1,26 @@
+{
+  "agent": {
+    "plan": {
+      "model": "opencode/deepseek-v4.1-flash-free"
+    },
+    "build": {
+      "model": "opencode-go/glm-5.4"
+    }
+  },
+  "mcp": {
+    "android": {
+      "type": "local",
+      "command": [
+        "node",
+        "{env:USERPROFILE}/Applications/android-mcp/dist/index.js"
+      ],
+      "environment": {
+        "ANDROID_HOME": "{env:LOCALAPPDATA}/Android/Sdk",
+        "ANDROID_SDK_ROOT": "{env:LOCALAPPDATA}/Android/Sdk"
+      }
+    }
+  },
+  "tools": {
+    "android_*": false
+  }
+}

@@ -1,0 +1,58 @@
+
+# ==========================================
+# Gradle
+# ==========================================
+.gradle/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# ==========================================
+# Kotlin
+# ==========================================
+.kotlin/
+*.kotlin_module
+
+# ==========================================
+# Android Studio / IntelliJ IDEA
+# ==========================================
+.idea/
+*.iml
+out/
+
+# ==========================================
+# Android SDK - configuración local
+# ==========================================
+local.properties
+
+# ==========================================
+# Android build intermediates
+# ==========================================
+.cxx/
+.externalNativeBuild/
+.navigation/
+
+# ==========================================
+# Credenciales y archivos sensibles
+# ==========================================
+*.jks
+*.keystore
+keystore.properties
+secrets.properties
+.env
+.env.*
+!.env.example
+
+# ==========================================
+# Sistema operativo
+# ==========================================
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ==========================================
+# Logs y archivos temporales
+# ==========================================
+*.log
+*.tmp
+*.swp
+*~
