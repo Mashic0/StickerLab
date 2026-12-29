@@ -204,9 +204,9 @@ Para forzar la reejecución completa:
 - **Riesgos aceptados de la spec 007**: sin extracción de fotogramas del WebP, TalkBack no probado, posibles peculiaridades del contador a 0, GIF parcial si el bucle falla, carrera `onStop`/`onStart` y variantes de insets en móviles sin revalidar.
 - **Pérdida de datos al actualizar**: el renombrado de la BD a `stickerlab_db` usa migración destructiva (`fallbackToDestructiveMigration`); los datos de instalaciones anteriores (`whatsticker_db`) no se migran (excepción aceptada y documentada en `docs/constitution.md` y la spec 001).
 
-### Pendiente de documentar
+## Licencia
 
-- Licencia del proyecto: no existe archivo `LICENSE` en el repositorio.
+Distribuido bajo los términos de la **GNU Affero General Public License v3.0 (AGPL-3.0)**. Consulta [`LICENSE`](LICENSE) para el texto completo.
 
 ---
 
