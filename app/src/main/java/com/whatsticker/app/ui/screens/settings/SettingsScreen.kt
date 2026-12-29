@@ -255,19 +255,19 @@ fun SettingsScreen(
                         }
                     )
 
-                    OutlinedButton(
-                        onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val clip = ClipData.newPlainText("Donación StickerLab", "gracias_por_apoyar_stickerlab")
-                            clipboard.setPrimaryClip(clip)
-                            Toast.makeText(context, "¡Información copiada al portapapeles!", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Copiar enlace de donación")
-                    }
+//                    OutlinedButton(
+//                        onClick = {
+//                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+//                            val clip = ClipData.newPlainText("Donación StickerLab", "gracias_por_apoyar_stickerlab")
+//                            clipboard.setPrimaryClip(clip)
+//                            Toast.makeText(context, "¡Información copiada al portapapeles!", Toast.LENGTH_SHORT).show()
+//                        },
+//                        modifier = Modifier.fillMaxWidth()
+//                    ) {
+//                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+//                        Spacer(modifier = Modifier.width(8.dp))
+//                        Text("Copiar enlace de donación")
+//                    }
                 }
             }
 
